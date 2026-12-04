@@ -1,0 +1,17 @@
+# Secrets: never commit (real SMTP password + recipients)
+.env
+config.env
+
+# Local data / runtime output
+monitor.db
+*.db
+logs/
+__pycache__/
+*.pyc
+.shots/
+
+# Local AI/design tooling (not part of the project)
+.claude/
+.agents/
+.impeccable/
+skills-lock.json
