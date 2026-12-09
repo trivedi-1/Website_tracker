@@ -1,2 +1,0 @@
-A page that loads isn't a site that works. ZEMBO checks both, the homepage and the login, and tells you the moment something breaks.
-Website monitoring by Triazine Software. Know first.
