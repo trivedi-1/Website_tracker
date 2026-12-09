@@ -1,0 +1,232 @@
+<!DOCTYPE html><html><head><meta charset="utf-8"><style>
+@font-face{font-family:Poppins;font-weight:400;src:url(fonts/poppins-400-latin.woff2)}
+@font-face{font-family:Poppins;font-weight:500;src:url(fonts/poppins-500-latin.woff2)}
+@font-face{font-family:Poppins;font-weight:600;src:url(fonts/poppins-600-latin.woff2)}
+@font-face{font-family:Poppins;font-weight:700;src:url(fonts/poppins-700-latin.woff2)}
+@font-face{font-family:"DM Sans";font-weight:100 1000;src:url(fonts/dmsans-var-latin.woff2)}
+*{margin:0;padding:0;box-sizing:border-box}
+body{width:1920px;height:1080px;overflow:hidden;background:#02050b;font-family:Poppins;color:#fff;position:relative}
+.a{position:absolute}
+#bg,#fx,#grain,#vig,#fade{position:absolute;inset:0;pointer-events:none}
+#fx{z-index:1}#grain{z-index:90;mix-blend-mode:overlay;opacity:.16;width:1920px;height:1080px}
+#vig{z-index:91;background:radial-gradient(ellipse at 50% 50%,transparent 52%,rgba(0,0,0,.62) 100%)}
+.bar{position:absolute;left:0;right:0;height:138px;background:#000;z-index:95}
+#fade{z-index:99;background:#000;opacity:0}
+.sc{position:absolute;inset:0;display:none;z-index:5}
+.cap{position:absolute;left:0;right:0;text-align:center;font:600 27px Poppins;letter-spacing:.44em;text-transform:uppercase;color:#8fb0d6;padding-left:.44em}
+.h1{position:absolute;left:0;right:0;text-align:center;font:500 88px/1.12 Poppins;letter-spacing:-.025em}
+.h2{position:absolute;left:0;right:0;text-align:center;font:400 40px/1.35 Poppins;color:#b9cde6}
+.g{color:#9fd24f}.r{color:#ff6b6b}.b{color:#6db6ff}
+.dot{position:absolute;border-radius:50%;z-index:6}
+.glass{position:absolute;border-radius:26px;background:linear-gradient(160deg,rgba(255,255,255,.10),rgba(255,255,255,.03));border:1px solid rgba(160,205,255,.28);box-shadow:0 40px 90px -30px #000,inset 0 1px 0 rgba(255,255,255,.18);backdrop-filter:blur(6px)}
+.glass .n{position:absolute;left:36px;top:30px;font:600 24px Poppins;letter-spacing:.3em;color:#8fb0d6}
+.glass .t{position:absolute;left:36px;top:78px;font:600 52px Poppins;letter-spacing:.04em}
+.glass .d{position:absolute;left:36px;top:158px;right:36px;font:400 29px/1.45 "DM Sans";color:#c3d6ee}
+.pill{position:absolute;left:36px;bottom:34px;font:600 28px "DM Sans";padding:12px 26px;border-radius:999px;background:rgba(159,210,79,.14);border:2px solid rgba(159,210,79,.55);color:#bdea78;display:flex;gap:12px;align-items:center}
+.win{position:absolute;border-radius:16px;overflow:hidden;background:#0a1626;box-shadow:0 0 0 1px rgba(150,200,255,.28),0 60px 120px -30px #000,0 0 140px rgba(60,140,255,.20);transform-style:preserve-3d}
+.persp{position:absolute;inset:0;perspective:2600px;perspective-origin:50% 45%}
+.cam{position:absolute;left:0;top:0;transform-origin:0 0}
+iframe{border:0;display:block}
+#online{position:absolute;left:0;right:0;text-align:center}
+.big{position:absolute;left:0;right:0;text-align:center;font:700 190px/1 Poppins;letter-spacing:-.03em}
+</style></head><body>
+<div id="bg"></div><canvas id="fx" width="1920" height="1080"></canvas>
+
+<!-- A: the silence -->
+<div class="sc" id="A">
+ <svg class="a" id="ecg" width="1920" height="1080" style="left:0;top:0"><polyline id="ecgl" fill="none" stroke="#8CC440" stroke-width="3" stroke-linejoin="round" stroke-linecap="round" style="filter:drop-shadow(0 0 8px #8CC440)"/><line id="flat" x1="960" y1="540" x2="1920" y2="540" stroke="#ff5b5b" stroke-width="3" style="filter:drop-shadow(0 0 8px #ff5b5b)"/></svg>
+ <div class="cap" id="a1" style="top:300px;color:#6f86a6;font-size:34px;letter-spacing:.3em">03:07 AM</div>
+ <div class="h1" id="a2" style="top:668px;font-size:66px">Your login page just stopped answering.</div>
+ <div class="h1 r" id="a3" style="top:775px;font-size:50px;font-weight:400">Nobody noticed.</div>
+</div>
+<div class="dot" id="hdot"></div><div class="dot" id="hring" style="border:3px solid #8CC440"></div>
+
+<!-- B: reveal -->
+<div class="sc" id="B">
+ <div class="a" id="streak" style="left:0;top:446px;width:1920px;height:8px;background:linear-gradient(90deg,transparent,rgba(110,190,255,.0) 8%,rgba(140,210,255,.95) 50%,rgba(110,190,255,0) 92%,transparent);filter:blur(3px)"></div>
+ <div class="a" id="streak2" style="left:0;top:440px;width:1920px;height:20px;background:linear-gradient(90deg,transparent,rgba(120,190,255,.28) 50%,transparent);filter:blur(14px)"></div>
+ <svg class="a" id="logoB" width="1344" height="288" viewBox="0 0 448 96" style="left:288px;top:306px;overflow:visible"><g fill="#fff">
+  <g class="L"><path d="M0 0H68V18L23 78H68V96H0V78L45 18H0Z"/></g>
+  <g class="L"><path transform="translate(84)" d="M0 0H60V18H19V39H54V57H19V78H60V96H0Z"/></g>
+  <g class="L"><path transform="translate(160)" d="M0 96V0H21L45 40L69 0H90V96H72V32L51 66H39L18 32V96Z"/></g>
+  <g class="L"><path transform="translate(266)" fill-rule="evenodd" d="M0 0H42C57 0 66 9 66 24C66 35 61 42 54 45C64 48 70 57 70 70C70 86 59 96 43 96H0ZM19 18V38H39C45 38 48 34 48 28S45 18 39 18ZM19 56V78H42C48 78 51 74 51 67S48 56 42 56Z"/></g></g>
+  <g transform="translate(352)"><circle id="oring" cx="48" cy="48" r="38.5" fill="none" stroke="#fff" stroke-width="19" stroke-dasharray="241.9" stroke-dashoffset="241.9" transform="rotate(-90 48 48)"/><circle id="odot" cx="48" cy="48" r="14" fill="#8CC440" style="filter:drop-shadow(0 0 7px #8CC440)"/></g></svg>
+ <div class="cap" id="b1" style="top:640px;font-size:40px;letter-spacing:.5em;color:#fff">Always watching.</div>
+ <div class="cap" id="b2" style="top:706px;font-size:40px;letter-spacing:.5em;color:#9fd24f">So you don’t have to.</div>
+ <div class="cap" id="b3" style="top:800px;font-size:24px;letter-spacing:.38em;color:#7f9bbf">Website monitoring by Triazine Software</div>
+</div>
+
+<!-- C: two checks -->
+<div class="sc" id="C">
+ <div class="h1" id="c1" style="top:372px;font-size:96px">A page that loads</div>
+ <div class="h1" id="c2" style="top:488px;font-size:96px">isn’t a site that <span class="g">works.</span></div>
+ <div class="h2" id="c3" style="top:650px">The homepage can answer while the login is down.</div>
+ <div class="cap" id="c4" style="top:176px">ZEMBO checks both</div>
+ <div class="glass" id="k1" style="left:300px;top:262px;width:600px;height:350px"><div class="n">01</div><div class="t">HOMEPAGE</div><div class="d">Does it open and return HTTP 200?</div><div class="pill"><span>✓</span>HTTP 200 OK</div></div>
+ <div class="glass" id="k2" style="left:1020px;top:262px;width:600px;height:350px"><div class="n">02</div><div class="t">LOGIN</div><div class="d">A test login with an unregistered email must be turned away.</div><div class="pill"><span>✓</span>Rejected, as it should</div></div>
+ <svg class="a" id="wires" width="1920" height="1080" style="left:0;top:0"><path id="wp1" d="M600 612 V690 Q600 722 640 722 H800" fill="none" stroke="#6db6ff" stroke-width="3" stroke-dasharray="400" stroke-dashoffset="400"/><path id="wp2" d="M1320 612 V690 Q1320 722 1280 722 H1120" fill="none" stroke="#6db6ff" stroke-width="3" stroke-dasharray="400" stroke-dashoffset="400"/></svg>
+ <div class="a" id="onl" style="left:800px;top:676px;width:320px;height:92px;border-radius:999px;background:rgba(140,196,64,.16);border:3px solid #8CC440;display:flex;align-items:center;justify-content:center;gap:18px;font:700 38px Poppins;letter-spacing:.14em;color:#c4f08a;box-shadow:0 0 70px rgba(140,196,64,.45)"><i style="width:22px;height:22px;border-radius:50%;background:#8CC440;box-shadow:0 0 18px #8CC440"></i>ONLINE</div>
+ <div class="h2" id="c5" style="top:818px;font-size:34px">If either fails, ZEMBO retries once, then raises the alarm.</div>
+</div>
+
+<!-- D: dashboard -->
+<div class="sc" id="D">
+ <div class="cap" id="d1" style="top:160px">The dashboard</div>
+ <div class="h1" id="d2" style="top:184px;font-size:0">&nbsp;</div>
+ <div class="persp"><div class="win" id="w1" style="left:210px;top:236px;width:1500px;height:820px"><div class="cam" id="cam1"><iframe id="ov" src="/app.html#/" style="width:1440px;height:1500px"></iframe></div></div></div>
+ <div class="persp"><div class="win" id="w2" style="left:210px;top:236px;width:1500px;height:820px"><div class="cam" id="cam2"><iframe id="hi" src="/app.html#/site/care" style="width:1100px;height:2400px"></iframe></div></div></div>
+ <div class="cap" id="d3" style="top:164px;letter-spacing:.3em;font-size:30px;color:#fff">Nine sites. <span class="g">One screen.</span></div>
+ <div class="cap" id="d4" style="top:164px;letter-spacing:.3em;font-size:30px;color:#fff">Every check on record. <span class="g">Every outage timed.</span></div>
+</div>
+
+<!-- E: alert -->
+<div class="sc" id="E">
+ <div id="shock"></div>
+ <svg class="a" id="redO" width="400" height="400" viewBox="0 0 96 96" style="left:760px;top:196px;overflow:visible"><circle id="rring" cx="48" cy="48" r="38.5" fill="none" stroke="#fff" stroke-width="19"/><circle id="rdot" cx="48" cy="48" r="14" fill="#ff4d4d" style="filter:drop-shadow(0 0 8px #ff4d4d)"/></svg>
+ <div class="cap" id="e1" style="top:664px;color:#ff8f8f">When a site goes down</div>
+ <div class="h1" id="e2" style="top:728px;font-size:84px">ZEMBO sees it <span class="r">now.</span></div>
+ <div class="cap" id="e3" style="left:140px;right:auto;text-align:left;top:330px;width:800px;color:#ff8f8f;letter-spacing:.34em;padding:0">The moment it breaks</div>
+ <div class="h1" id="e4" style="left:140px;right:auto;text-align:left;top:386px;width:860px;font-size:112px;line-height:1.05">You know<br><span class="g">first.</span></div>
+ <div class="h2" id="e5" style="left:140px;right:auto;text-align:left;top:660px;width:760px;font-size:34px;line-height:1.5">A clear report in your inbox: which site, which check failed, and when.</div>
+ <div class="win" id="mail" style="left:1000px;top:176px;width:800px;height:900px;background:#eef2f7"><iframe id="em" src="/email.html" style="width:640px;height:2000px;transform:scale(1.25);transform-origin:0 0"></iframe></div>
+</div>
+
+<!-- F: montage -->
+<div class="sc" id="F"><div class="cap" id="f0" style="top:330px">ZEMBO</div><div class="big" id="f1" style="top:392px"></div><div class="h2" id="f2" style="top:640px;font-size:44px"></div></div>
+
+<!-- G: outro -->
+<div class="sc" id="G">
+ <svg class="a" id="logoG" width="1056" height="226" viewBox="0 0 448 96" style="left:432px;top:300px;overflow:visible"><g fill="#fff">
+  <path d="M0 0H68V18L23 78H68V96H0V78L45 18H0Z"/><path transform="translate(84)" d="M0 0H60V18H19V39H54V57H19V78H60V96H0Z"/><path transform="translate(160)" d="M0 96V0H21L45 40L69 0H90V96H72V32L51 66H39L18 32V96Z"/>
+  <path transform="translate(266)" fill-rule="evenodd" d="M0 0H42C57 0 66 9 66 24C66 35 61 42 54 45C64 48 70 57 70 70C70 86 59 96 43 96H0ZM19 18V38H39C45 38 48 34 48 28S45 18 39 18ZM19 56V78H42C48 78 51 74 51 67S48 56 42 56Z"/></g>
+  <g transform="translate(352)"><path fill="#fff" fill-rule="evenodd" d="M48 0a48 48 0 1 0 .01 0ZM48 19a29 29 0 1 1-.01 0Z"/><circle id="gdot" cx="48" cy="48" r="14" fill="#8CC440" style="filter:drop-shadow(0 0 7px #8CC440)"/></g></svg>
+ <div class="h1" id="g1" style="top:600px;font-size:76px;font-weight:500">Know <span class="g">first.</span></div>
+ <div class="cap" id="g2" style="top:730px;font-size:24px;letter-spacing:.4em;color:#7f9bbf">Website monitoring by Triazine Software</div>
+</div>
+
+<div class="bar" style="top:0"></div><div class="bar" style="bottom:0"></div>
+<canvas id="grain" width="480" height="270"></canvas><div id="vig"></div><div id="fade"></div>
+<script>
+const $=id=>document.getElementById(id);
+const cl=x=>Math.max(0,Math.min(1,x)), out=x=>1-Math.pow(1-cl(x),4), io=x=>{x=cl(x);return x<.5?4*x*x*x:1-Math.pow(-2*x+2,3)/2}, mix=(a,b,p)=>a+(b-a)*p;
+const SCN=[['A',0,7],['B',7,14],['C',14,24],['D',24,33],['E',33,41],['F',41,45],['G',45,50]];
+// show an element between a and b with fade/rise; returns progress
+function T(id,t,a,b,up=26,blur=10){const e=$(id); if(t<a||t>b){e.style.display='none';return 0;} e.style.display='';
+  const pi=out((t-a)/.7), po=cl((b-t)/.45), o=Math.min(pi,po); e.style.opacity=o; e.style.transform=`translateY(${(1-pi)*up}px)`; e.style.filter=(1-o)>.02?`blur(${(1-o)*blur}px)`:'none'; return pi;}
+// ---- background glow per time
+const GL=[[0,[40,120,70],.10,50,50],[4.4,[40,120,70],.10,50,50],[4.6,[160,30,30],.12,50,50],[7,[0,0,0],0,50,50],[7.2,[90,170,255],.38,60,40],[12,[40,110,200],.30,50,45],[14,[50,110,200],.26,50,50],[24,[40,110,210],.28,40,40],[33,[40,110,210],.2,50,50],[33.2,[190,30,30],.34,50,45],[35,[160,40,40],.20,25,50],[40.8,[150,40,40],.18,40,50],[41,[40,120,220],.28,50,50],[44.8,[60,150,90],.30,50,50],[45.5,[60,130,220],.34,50,45],[50,[40,100,200],.2,50,45]];
+function bg(t){let i=0; while(i<GL.length-2&&t>GL[i+1][0]) i++; const a=GL[i],b=GL[i+1],p=cl((t-a[0])/(b[0]-a[0])); const c=a[1].map((v,k)=>Math.round(mix(v,b[1][k],p))), al=mix(a[2],b[2],p), x=mix(a[3],b[3],p), y=mix(a[4],b[4],p);
+  $('bg').style.background=`radial-gradient(1300px 800px at ${x}% ${y}%,rgba(${c},${al}) 0,rgba(${c},${al*.35}) 40%,transparent 75%),radial-gradient(900px 500px at 50% 112%,rgba(20,60,120,.35),transparent 70%),#02050b`;}
+// ---- dust + grain
+const DU=Array.from({length:70},(_,i)=>{const r=k=>{const v=Math.sin(i*12.9898+k*78.233)*43758.5453;return v-Math.floor(v)}; return [r(1)*1920,r(2)*1080,6+r(3)*16,(r(4)-.5)*10,1+r(5)*2.6,.12+r(6)*.35];});
+function dust(t){const g=$('fx').getContext('2d'); g.clearRect(0,0,1920,1080);
+  const tint=t>=33&&t<41?'255,150,150':'170,215,255';
+  for(const [x,y,vy,vx,r,a] of DU){const X=((x+vx*t)%1920+1920)%1920, Y=((y-vy*t)%1080+1080)%1080; g.fillStyle=`rgba(${tint},${a*(.6+.4*Math.sin(t*1.3+x))*.7})`; g.beginPath(); g.arc(X,Y,r,0,7); g.fill();}}
+const gctx=$('grain').getContext('2d'), gimg=gctx.createImageData(480,270);
+function grain(t){let s=Math.floor(t*30)*9301+49297; for(let i=0;i<gimg.data.length;i+=4){s=(s*16807)%2147483647; const v=(s/2147483647)*255; gimg.data[i]=gimg.data[i+1]=gimg.data[i+2]=v; gimg.data[i+3]=255;} gctx.putImageData(gimg,0,0);}
+// ---- ecg
+const BL=[1.5,2.0,2.5], XS=t=>(t-.8)*437;
+function ecgY(x){let y=540; for(const bt of BL){const c=XS(bt); const d=x-c; const g=(u,w)=>Math.exp(-((u/w)*(u/w))); y+=-120*g(d,5)+46*g(d-12,5)+22*g(d+34,16)-14*g(d-48,18);} return y;}
+const pulse=(t,bs)=>bs.reduce((s,b)=>s+(t>=b?Math.exp(-(t-b)*7):0),0);
+const state={};
+function box(frame,sel){const e=$(frame).contentDocument.querySelector(sel).getBoundingClientRect(); return {x:e.x+e.width/2,y:e.y+e.height/2,top:e.top,h:e.height,w:e.width};}
+function settle(fr,ms){const d=$(fr).contentDocument; d.getAnimations().forEach(x=>{x.pause(); x.currentTime=ms;});}
+function win3(id,l,dur,side=1){const w=$(id), p=out(l/.9), q=cl(l/dur); const ry=mix(-11*side,4*side,io(q)), rx=mix(5,0,io(q)), s=mix(.94,1.03,io(q)), dy=(1-p)*170;
+  w.style.transform=`translate3d(0,${dy}px,0) rotateY(${ry}deg) rotateX(${rx}deg) scale(${s})`; const o=Math.min(p,cl((dur+.01-l)/.4)); w.style.opacity=o;}
+function camTo(el,top,S){el.style.transform=`translate(0px,${-top*S}px) scale(${S})`;}
+
+window.__render=function(t){
+  bg(t); dust(t); grain(t);
+  const sc=SCN.find(s=>t>=s[1]&&t<s[2])||SCN[6];
+  SCN.forEach(s=>$(s[0]).style.display=s[0]===sc[0]?'block':'none');
+  $('hdot').style.display='none'; $('hring').style.display='none';
+  const l=t-sc[1];
+  // ---------- A
+  if(sc[0]==='A'){
+    const k=cl((t-.8)/(3.0-.8)); const X=Math.min(960,XS(t)); let pts=[];
+    for(let x=0;x<=Math.max(0,X);x+=4) pts.push(x+','+ecgY(x).toFixed(1)); $('ecgl').setAttribute('points',pts.join(' '));
+    const fade=1-cl((t-6.3)/.6); $('ecg').style.opacity=t<.8?0:fade;
+    $('flat').style.display=t>4.5?'':'none'; $('flat').setAttribute('x2',960+Math.min(1,(t-4.5)/1.2)*960);
+    const hot=t>=4.5; const col=hot?'#ff5b5b':'#8CC440';
+    $('ecgl').style.opacity=hot?Math.max(.15,1-(t-4.5)):1;
+    // heart dot
+    const dx=t<3?Math.min(960,XS(t)):960, dy=t<3?ecgY(dx):540, pu=t>=3&&!hot?pulse(t,[3,3.5,4]):0, r=(t>=.8?10:0)+8*pu;
+    const d=$('hdot'); d.style.display=t>=.8?'block':'none'; d.style.width=d.style.height=2*r+'px'; d.style.left=(dx-r)+'px'; d.style.top=(dy-r)+'px'; d.style.background=col; d.style.boxShadow=`0 0 ${30+60*pu}px ${8+10*pu}px ${col}88`; d.style.opacity=fade;
+    const rg=$('hring'); const rp=t>=3&&!hot?(()=>{let m=0; for(const b of [3,3.5,4]) if(t>=b&&t<b+.9) m=Math.max(m,(t-b)/.9); return m;})():0; if(rp>0){const R=20+110*rp; rg.style.display='block'; rg.style.width=rg.style.height=2*R+'px'; rg.style.left=(960-R)+'px'; rg.style.top=(540-R)+'px'; rg.style.opacity=.55*(1-rp);}
+    T('a1',t,1.0,6.4,14,6); T('a2',t,3.2,6.4,26); T('a3',t,5.0,6.4,20);
+  }
+  // ---------- B
+  if(sc[0]==='B'){
+    const flash=t<7.5?Math.exp(-(t-7)*9):0;
+    // the heart dot travels to the O
+    const q=io((t-7.1)/1.4), px=mix(960,1488,q), py=mix(540,450,q), r=mix(10,42,q);
+    const hd=$('hdot'); hd.style.display=t<8.55?'block':'none'; hd.style.width=hd.style.height=2*r+'px'; hd.style.left=(px-r)+'px'; hd.style.top=(py-r)+'px'; hd.style.background='#8CC440'; hd.style.boxShadow=`0 0 ${40+90*flash}px ${10+20*flash}px rgba(140,196,64,${.5+.4*flash})`; hd.style.opacity=1;
+    $('odot').style.opacity=t>=8.5?1:0;
+    const dr=out((t-8.1)/1.0); $('oring').setAttribute('stroke-dashoffset',241.9*(1-dr)); $('oring').style.opacity=t>=8.1?1:0;
+    const Ls=document.querySelectorAll('#logoB .L'); Ls.forEach((e,i)=>{const p=out((t-(8.7+i*.22))/.8); e.style.opacity=p; e.style.transform=`translate(${(1-p)*-4}px,0)`; e.style.filter=`blur(${(1-p)*14}px)`; });
+    const logoO=Math.min(cl((14-t)/.5),1); $('logoB').style.opacity=logoO;
+    const sp=out((t-8.9)/.9), sf=cl((t-8.9)/2.2); $('streak').style.opacity=sp*(1-sf)*logoO; $('streak').style.transform=`scaleX(${.15+.85*sp})`; $('streak2').style.opacity=sp*(1-sf*.8)*logoO;
+    T('b1',t,10.0,13.6,18); T('b2',t,11.4,13.6,18); T('b3',t,12.6,13.6,12);
+    // white-hot flash at the hit
+    $('fade').style.background='#cfe8ff'; $('fade').style.opacity=.55*flash;
+  } else { $('fade').style.background='#000'; }
+  // ---------- C
+  if(sc[0]==='C'){
+    T('c1',t,14.3,17.2,28); T('c2',t,15.0,17.2,28); T('c3',t,16.1,17.2,18);
+    T('c4',t,17.7,24,16);
+    const k1=T('k1',t,18.2,24,60), k2=T('k2',t,19.2,24,60);
+    $('w1').parentNode;
+    const wd=(el,a,b)=>{const p=out((t-a)/1.0); el.style.strokeDashoffset=400*(1-p); el.style.opacity=t>a?1:0;};
+    wd($('wp1'),21.0,22), wd($('wp2'),21.2,22.2);
+    const op=T('onl',t,22.1,24,0,0); $('onl').style.display=t>=22.1?'flex':'none'; $('onl').style.transform=`scale(${.9+.1*out((t-22.1)/.6)})`;
+    T('c5',t,22.9,24,14);
+    $('wires').style.display=t>=21?'block':'none';
+  }
+  // ---------- D
+  if(sc[0]==='D'){
+    const hide2=t<28.5, hide1=t>=28.6;
+    $('w1').parentNode.style.display=hide1?'none':'block'; $('w2').parentNode.style.display=hide2?'none':'block';
+    if(!hide1){const L=t-24; win3('w1',L,4.55,1); settle('ov',Math.max(0,L-.1)*1100); const bd=box('ov','#board'); const S=1500/1440, p=io((L-1.6)/1.6); camTo($('cam1'),mix(0,Math.max(0,bd.top-60),p),S);}
+    if(!hide2){const L=t-28.5; win3('w2',L,4.55,-1); settle('hi',L*1100); const k=box('hi','.slide .plates'), c=box('hi','#chart'), o=box('hi','.grid2'), S=1500/1100;
+      const y=L<2.2?mix(k.top-30,c.top-110,io((L-.7)/1.0)):mix(c.top-110,o.top-24,io((L-2.5)/1.0)); camTo($('cam2'),y,S);}
+    T('d1',t,24.2,24.3,0,0); $('d1').style.display='none'; $('d2').style.display='none';
+    T('d3',t,24.4,28.3,14); T('d4',t,28.9,33,14);
+  }
+  // ---------- E
+  if(sc[0]==='E'){
+    const A=t<35;
+    $('redO').style.display=A?'block':'none'; ['e1','e2'].forEach(i=>$(i).style.display=A?'':'none'); ['e3','e4','e5','mail'].forEach(i=>$(i).style.display=A?'none':'');
+    $('shock').innerHTML='';
+    if(A){const p=out(l/.8); $('redO').style.opacity=p; $('redO').style.transform=`scale(${.85+.15*p+l*.02})`;
+      const beat=pulse(t,[33.5,34.0,34.5]); $('rdot').setAttribute('r',14+3*beat);
+      let h=''; for(const b of [33.2,33.9,34.6]){const q=(t-b)/1.2; if(q>0&&q<1){const R=60+520*q; h+=`<div class="dot" style="left:${960-R}px;top:${396-R}px;width:${2*R}px;height:${2*R}px;border:2px solid rgba(255,90,90,${.7*(1-q)})"></div>`;}} $('shock').innerHTML=h;
+      T('e1',t,33.5,35,14); T('e2',t,34.0,35,20);
+    } else {
+      T('e3',t,35.2,41,14); T('e4',t,35.7,41,30); T('e5',t,37.2,41,18);
+      const L=t-35, p=out(L/.9), q=cl(L/6); const m=$('mail'); m.style.opacity=Math.min(p,cl((41-t)/.4)); m.style.transform=`translateY(${(1-p)*160}px) rotate(${mix(1.2,-.4,io(q))}deg) scale(${mix(.98,1.04,q)})`;
+      $('em').style.marginTop=(-mix(0,260,io((L-1.4)/2.4)))+'px';
+    }
+  }
+  // ---------- F
+  if(sc[0]==='F'){
+    const CARDS=[['Test any site','right now'],['Every check','kept on record'],['Export','to CSV'],['Behind a sign-in','private by default']];
+    const i=Math.min(3,Math.floor(l)), ll=l-i; const [a,b]=CARDS[i];
+    $('f1').textContent=a; $('f2').textContent=b; $('f1').style.fontSize=(i===3?150:190)+'px';
+    const p=out(ll/.28), o=Math.min(p,cl((1-ll)/.08)+ (i===3?1:0)); $('f1').style.opacity=Math.min(1,o); $('f1').style.transform=`scale(${1.12-.12*p+ll*.04})`; $('f1').style.filter=`blur(${(1-p)*10}px)`;
+    $('f2').style.opacity=Math.min(1,out((ll-.1)/.3)); $('f2').style.color=i%2?'#9fd24f':'#b9cde6'; $('f0').style.opacity=.9;
+    $('f1').style.display=''; }
+  // ---------- G
+  if(sc[0]==='G'){
+    const p=out((l-.2)/1.4); $('logoG').style.opacity=p; $('logoG').style.transform=`scale(${.9+.1*p+l*.006})`; $('logoG').style.filter=`blur(${(1-p)*14}px)`;
+    T('g1',t,46.2,50,22); T('g2',t,47.6,50,14);
+    $('gdot').setAttribute('r',14+4*pulse(t,[47,48,49]));
+    $('fade').style.opacity=cl((t-49.1)/.9);
+  } else if(sc[0]!=='B') $('fade').style.opacity=t<.5?1-t/.5:0;
+};
+window.__ready=async function(){
+  const wait=f=>new Promise(r=>{const c=()=>f()?r():setTimeout(c,100);c();});
+  await wait(()=>$('ov').contentDocument?.querySelector('#board') && $('hi').contentDocument?.querySelector('#chart svg') && $('em').contentDocument?.querySelector('table'));
+  await document.fonts.ready; for(const f of ['ov','hi']){const d=$(f).contentDocument; await d.fonts.ready; await Promise.all([...d.images].map(i=>{i.loading='eager'; return i.decode().catch(()=>{});}));}
+  return true;
+};
+</script></body></html>

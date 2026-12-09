@@ -1,0 +1,633 @@
+#!/usr/bin/env python3
+"""Website monitoring dashboard (Python 3 standard library only).
+
+Serves the web app in dashboard/web/ and a JSON API over monitor.db. Monitoring data is only
+ever READ. The one write action is the manual test (see manual_tests.py), which stores its
+result in the separate manual_runs table and never touches the cron history.
+
+  python3 dashboard/dashboard.py                 # http://0.0.0.0:8080 (login required)
+  python3 dashboard/dashboard.py --port 9000
+
+Settings (.env next to this file, or environment variables):
+  DASHBOARD_USER, DASHBOARD_PASSWORD   login (required: the server refuses to start without them)
+  DASHBOARD_HOST (default 0.0.0.0), DASHBOARD_PORT (default 8080)
+  DASHBOARD_SLOW_MS (default 10000)    a passing site that takes this long to open needs attention
+  MONITOR_DB                           database path (default monitor.db next to this file)
+  MANUAL_TIMEOUT (default 120)         seconds before a hung manual test is stopped
+  MANUAL_PARALLEL (default 2)          manual tests allowed to run at the same time
+  MANUAL_KEEP_DAYS (default 90)        how long manual results are kept
+
+Monitoring tables are opened read-only: the dashboard can never change monitoring data.
+"""
+import argparse
+import base64
+import csv
+import gzip
+import hmac
+import io
+import json
+import mimetypes
+import os
+import secrets
+import sqlite3
+import sys
+import threading
+import time
+from datetime import datetime, timedelta
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from http.cookies import SimpleCookie
+from urllib.parse import parse_qs, urlparse
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "cron" / "shared"))  # monitor_db.py
+import manual_tests
+from sites import BY_TABLE, SITES
+
+HERE = Path(__file__).resolve().parent.parent      # project root: .env, monitor.db, logs/
+WEB = Path(__file__).resolve().parent / "web"      # the browser app (index.html, app.js, styles.css, ...)
+LOGOS = HERE / "cron" / "shared" / "logos"
+FMT = "%Y-%m-%d %H:%M:%S"
+COLUMNS = ["id", "checked_at", "url", "status", "homepage_ok", "http_code", "http_reason",
+           "response_ms", "check2_type", "check2_ok", "check2_detail", "check2_ms",
+           "error", "email_status", "email_to"]
+
+
+def load_env():
+    env = {}
+    p = HERE / ".env"
+    if p.exists():
+        for line in p.read_text().splitlines():
+            line = line.strip()
+            if line and not line.startswith("#") and "=" in line:
+                k, v = line.split("=", 1)
+                env[k.strip()] = v.strip().strip('"').strip("'")
+    env.update(os.environ)
+    return env
+
+
+ENV = load_env()
+DB_PATH = Path(ENV.get("MONITOR_DB") or HERE / "monitor.db")
+SLOW_MS = int(ENV.get("DASHBOARD_SLOW_MS") or 10000)
+HUB = manual_tests.Hub()
+RUNNER = None  # created in main() so importing this file has no side effects
+
+
+# ---------------------------------------------------------------- data access
+def db():
+    """Read-only connection, or None when the database doesn't exist yet."""
+    if not DB_PATH.exists():
+        return None
+    con = sqlite3.connect(f"file:{DB_PATH}?mode=ro", uri=True, timeout=10)
+    con.row_factory = sqlite3.Row
+    return con
+
+
+def has_table(con, table):
+    return con.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?",
+                       (table,)).fetchone() is not None
+
+
+def state_of(row):
+    if row["status"] != "ONLINE":
+        return "down"
+    if row["response_ms"] is not None and row["response_ms"] >= SLOW_MS:
+        return "slow"
+    return "online"
+
+
+def since(hours):
+    return (datetime.now() - timedelta(hours=hours)).strftime(FMT)
+
+
+def uptime(con, table, hours=None):
+    where, args = ("WHERE checked_at >= ?", (since(hours),)) if hours else ("", ())
+    r = con.execute(f"SELECT COUNT(*) n, SUM(status='ONLINE') up, AVG(response_ms) avg "
+                    f"FROM {table} {where}", args).fetchone()
+    n = r["n"] or 0
+    return {"checks": n, "uptime": round(100.0 * (r["up"] or 0) / n, 2) if n else None,
+            "avg_ms": round(r["avg"]) if r["avg"] is not None else None}
+
+
+def latest_checks(con, table, n):
+    """The newest n finished checks of a site, scheduled and manual together, newest first.
+    Used for the current status, the history squares and "Recent checks". Uptime, averages,
+    the chart and outages still count scheduled checks only."""
+    rows = [dict(r, source="scheduled") for r in
+            con.execute(f"SELECT * FROM {table} ORDER BY id DESC LIMIT ?", (n,))]
+    if has_table(con, "manual_runs"):
+        rows += [dict(r, source="manual") for r in con.execute(
+            "SELECT finished_at AS checked_at, result_status AS status, url, homepage_ok, "
+            "http_code, http_reason, response_ms, check2_type, check2_ok, check2_detail, "
+            "check2_ms, error FROM manual_runs "
+            "WHERE site = ? AND result_status IN ('ONLINE', 'OFFLINE') AND finished_at IS NOT NULL "
+            "ORDER BY finished_at DESC, id DESC LIMIT ?", (table, n))]
+    return sorted(rows, key=lambda r: r["checked_at"], reverse=True)[:n]
+
+
+def balls(checks):
+    return [{"t": r["checked_at"], "s": state_of(r), "ms": r["response_ms"],
+             "code": r["http_code"], "err": r["error"], "manual": r["source"] == "manual"}
+            for r in reversed(checks)]
+
+
+def incidents(con, table, hours=None, limit=50):
+    """Consecutive OFFLINE checks grouped into outages, newest first."""
+    where, args = ("WHERE checked_at >= ?", (since(hours),)) if hours else ("", ())
+    rows = con.execute(f"SELECT checked_at, status, http_code, http_reason, error, check2_detail "
+                       f"FROM {table} {where} ORDER BY id", args).fetchall()
+    out, cur = [], None
+    for r in rows:
+        if r["status"] != "ONLINE":
+            if cur is None:
+                cur = {"start": r["checked_at"], "end": None, "checks": 0,
+                       "reason": r["error"] or r["http_reason"] or r["check2_detail"] or "Check failed",
+                       "http_code": r["http_code"]}
+            cur["checks"] += 1
+        elif cur is not None:
+            cur["end"] = r["checked_at"]
+            out.append(cur)
+            cur = None
+    if cur is not None:
+        out.append(cur)
+    for i in out:
+        end = datetime.strptime(i["end"], FMT) if i["end"] else datetime.now()
+        i["ongoing"] = i["end"] is None
+        i["duration_s"] = int((end - datetime.strptime(i["start"], FMT)).total_seconds())
+    return list(reversed(out))[:limit]
+
+
+def site_meta(s):
+    return {k: s[k] for k in ("table", "name", "org", "url", "logo", "logo_bg", "check")}
+
+
+def api_overview():
+    con = db()
+    sites = []
+    for s in SITES:
+        item = site_meta(s)
+        if con is None or not has_table(con, s["table"]):
+            item.update(last=None, state="nodata", day=uptime_empty(), week=uptime_empty(),
+                        balls=[], total=0, open_incident=None)
+        else:
+            t = s["table"]
+            checks = latest_checks(con, t, 30)
+            last = checks[0] if checks else None
+            inc = incidents(con, t, limit=1)
+            item.update(
+                last=last,
+                state=state_of(last) if last else "nodata",
+                day=uptime(con, t, 24), week=uptime(con, t, 24 * 7),
+                balls=balls(checks),
+                total=con.execute(f"SELECT COUNT(*) FROM {t}").fetchone()[0],
+                open_incident=inc[0] if inc and inc[0]["ongoing"] else None)
+        sites.append(item)
+    if con:
+        con.close()
+    return {"generated_at": datetime.now().strftime(FMT), "slow_ms": SLOW_MS,
+            "db_exists": DB_PATH.exists(), "sites": sites}
+
+
+def uptime_empty():
+    return {"checks": 0, "uptime": None, "avg_ms": None}
+
+
+RANGES = {"24h": 24, "7d": 24 * 7, "30d": 24 * 30, "all": None}
+
+
+def api_site(table, q):
+    s = BY_TABLE.get(table)
+    if not s:
+        return None
+    rng = q.get("range", "7d")
+    hours = RANGES.get(rng, 24 * 7)
+    out = {"site": site_meta(s), "range": rng, "slow_ms": SLOW_MS,
+           "generated_at": datetime.now().strftime(FMT)}
+    con = db()
+    if con is None or not has_table(con, table):
+        out.update(last=None, state="nodata", kpi={}, series=[], incidents=[], recent=[], balls=[])
+        return out
+    where, args = ("WHERE checked_at >= ?", (since(hours),)) if hours else ("", ())
+    rows = con.execute(f"SELECT checked_at, status, response_ms FROM {table} {where} ORDER BY id",
+                       args).fetchall()
+    ms = sorted(r["response_ms"] for r in rows if r["response_ms"] is not None)
+    step = max(1, len(rows) // 400)  # keep the chart light
+    series = [{"t": r["checked_at"], "ms": r["response_ms"], "s": state_of(r)}
+              for i, r in enumerate(rows) if i % step == 0 or r["status"] != "ONLINE"]
+    checks = latest_checks(con, table, 100)  # "Recent checks" slides
+    last = checks[0] if checks else None
+    out.update(
+        last=last,
+        state=state_of(last) if last else "nodata",
+        kpi={"day": uptime(con, table, 24), "week": uptime(con, table, 24 * 7),
+             "month": uptime(con, table, 24 * 30), "range_checks": len(rows),
+             "avg_ms": round(sum(ms) / len(ms)) if ms else None,
+             "p95_ms": ms[min(len(ms) - 1, int(len(ms) * 0.95))] if ms else None,
+             "total": con.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0]},
+        series=series,
+        incidents=incidents(con, table, hours),
+        recent=checks,
+        balls=balls(checks[:60]))
+    con.close()
+    return out
+
+
+SORTABLE = {"id", "checked_at", "status", "http_code", "response_ms", "check2_ok", "email_status"}
+
+
+def rows_query(table, q):
+    where, args = [], []
+    if q.get("status") in ("ONLINE", "OFFLINE"):
+        where.append("status = ?")
+        args.append(q["status"])
+    if q.get("from"):
+        where.append("checked_at >= ?")
+        args.append(q["from"][:10] + " 00:00:00")
+    if q.get("to"):
+        where.append("checked_at <= ?")
+        args.append(q["to"][:10] + " 23:59:59")
+    if q.get("q"):
+        where.append("(error LIKE ? OR check2_detail LIKE ? OR http_reason LIKE ?)")
+        args += [f"%{q['q']}%"] * 3
+    sql_where = ("WHERE " + " AND ".join(where)) if where else ""
+    sort = q.get("sort") if q.get("sort") in SORTABLE else "id"
+    direction = "ASC" if q.get("dir") == "asc" else "DESC"
+    return sql_where, args, f"ORDER BY {sort} {direction}"
+
+
+def api_rows(table, q):
+    if table not in BY_TABLE:
+        return None
+    con = db()
+    if con is None or not has_table(con, table):
+        return {"table": table, "total": 0, "rows": [], "page": 1, "size": 25, "columns": COLUMNS}
+    where, args, order = rows_query(table, q)
+    size = min(max(int(q.get("size") or 25), 5), 200)
+    total = con.execute(f"SELECT COUNT(*) FROM {table} {where}", args).fetchone()[0]
+    pages = max(1, -(-total // size))
+    page = min(max(int(q.get("page") or 1), 1), pages)
+    rows = [dict(r) for r in con.execute(
+        f"SELECT * FROM {table} {where} {order} LIMIT ? OFFSET ?", args + [size, (page - 1) * size])]
+    con.close()
+    for r in rows:
+        r["state"] = "down" if r["status"] != "ONLINE" else (
+            "slow" if (r["response_ms"] or 0) >= SLOW_MS else "online")
+    return {"table": table, "total": total, "rows": rows, "page": page, "pages": pages,
+            "size": size, "columns": COLUMNS, "slow_ms": SLOW_MS}
+
+
+def rows_csv(table, q):
+    con = db()
+    buf = io.StringIO()
+    w = csv.writer(buf)
+    w.writerow(COLUMNS)
+    if con is not None and has_table(con, table):
+        where, args, order = rows_query(table, q)
+        for r in con.execute(f"SELECT * FROM {table} {where} {order}", args):
+            w.writerow([r[c] if c in r.keys() else "" for c in COLUMNS])
+        con.close()
+    return buf.getvalue().encode("utf-8")
+
+
+# ---------------------------------------------------------------- login lockout
+class Lockout:
+    """Slows down password guessing: after MAX_FAILS wrong logins from one address within
+    WINDOW seconds, that address gets "429 Too Many Requests" for LOCK seconds."""
+    MAX_FAILS, WINDOW, LOCK = 5, 300, 300
+
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.fails = {}   # ip -> [timestamps of recent failures]
+        self.until = {}   # ip -> time the block ends
+
+    def blocked(self, ip):
+        with self.lock:
+            left = self.until.get(ip, 0) - time.time()
+            if left > 0:
+                return int(left) + 1
+            self.until.pop(ip, None)
+            return 0
+
+    def fail(self, ip):
+        now = time.time()
+        with self.lock:
+            hits = [t for t in self.fails.get(ip, []) if now - t < self.WINDOW] + [now]
+            self.fails[ip] = hits
+            if len(hits) >= self.MAX_FAILS:
+                self.until[ip] = now + self.LOCK
+                self.fails.pop(ip, None)
+
+    def ok(self, ip):
+        with self.lock:
+            self.fails.pop(ip, None)
+
+
+LOCKOUT = Lockout()
+
+# ---------------------------------------------------------------- login sessions
+# A signed cookie ("user|expiry|signature"). The signing key is random and lives only in memory,
+# so restarting the dashboard signs everyone out. Basic auth (curl -u) is still accepted.
+SESSION_KEY = secrets.token_bytes(32)
+COOKIE = "zembo_session"
+SESSION_HOURS, REMEMBER_DAYS = 12, 30
+
+
+def make_session(user, remember):
+    exp = int(time.time() + (REMEMBER_DAYS * 86400 if remember else SESSION_HOURS * 3600))
+    msg = f"{user}|{exp}"
+    sig = hmac.new(SESSION_KEY, msg.encode("utf-8"), "sha256").hexdigest()
+    return f"{base64.urlsafe_b64encode(msg.encode('utf-8')).decode()}.{sig}", exp
+
+
+def check_session(token, user):
+    try:
+        raw, sig = token.rsplit(".", 1)
+        msg = base64.urlsafe_b64decode(raw.encode()).decode("utf-8")
+        good = hmac.new(SESSION_KEY, msg.encode("utf-8"), "sha256").hexdigest()
+        name, exp = msg.rsplit("|", 1)
+        return (hmac.compare_digest(sig, good) & hmac.compare_digest(name, user)) and int(exp) > time.time()
+    except Exception:
+        return False
+
+
+# ---------------------------------------------------------------- HTTP
+class Handler(BaseHTTPRequestHandler):
+    server_version = "SiteMonitorDashboard/1.0"
+    user = password = ""
+
+    def log_message(self, fmt, *args):  # quieter console
+        if "/api/" not in (args[0] if args else ""):
+            sys.stderr.write("%s %s\n" % (self.address_string(), fmt % args))
+
+    def session_ok(self):
+        try:
+            c = SimpleCookie(self.headers.get("Cookie", ""))
+            return COOKIE in c and check_session(c[COOKIE].value, self.user)
+        except Exception:
+            return False
+
+    def authorised(self):
+        if self.session_ok():
+            return True
+        h = self.headers.get("Authorization", "")
+        if not h.startswith("Basic "):
+            return False
+        try:
+            u, _, p = base64.b64decode(h[6:]).decode("utf-8").partition(":")
+        except Exception:
+            return False
+        return hmac.compare_digest(u, self.user) & hmac.compare_digest(p, self.password)
+
+    def send(self, code, body, ctype="application/json; charset=utf-8", extra=None):
+        # compress text responses (html/css/js/json/csv/svg): about 5x smaller over the network
+        gz = (len(body) > 800 and "gzip" in self.headers.get("Accept-Encoding", "")
+              and (ctype.startswith("text/") or "json" in ctype or "javascript" in ctype or "svg" in ctype))
+        if gz:
+            body = gzip.compress(body, 6)
+        self.send_response(code)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Content-Length", str(len(body)))
+        if gz:
+            self.send_header("Content-Encoding", "gzip")
+        self.send_header("Vary", "Accept-Encoding")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        # data: never cached; html/js/css: always re-checked (so a new version shows at once);
+        # fonts and images: cached for 5 minutes
+        if "json" in ctype or "csv" in ctype:
+            cache = "no-store"
+        elif ctype.startswith(("text/html", "text/css")) or "javascript" in ctype:
+            cache = "no-cache"
+        else:
+            cache = "max-age=300"
+        if not (extra and "Cache-Control" in extra):
+            self.send_header("Cache-Control", cache)
+        for k, v in (extra or {}).items():
+            self.send_header(k, v)
+        self.end_headers()
+        self.wfile.write(body)
+
+    def json(self, data, code=200):
+        self.send(code, json.dumps(data).encode("utf-8"))
+
+    def static(self, base, rel):
+        path = (base / rel).resolve()
+        if base.resolve() not in path.parents or not path.is_file():
+            return self.json({"error": "Not found"}, 404)
+        ctype = mimetypes.guess_type(path.name)[0] or "application/octet-stream"
+        if path.suffix == ".woff2":
+            ctype = "font/woff2"
+        if ctype.startswith("text/") or ctype.endswith("javascript"):
+            ctype += "; charset=utf-8"
+        # ETag: the browser re-checks cheaply and gets "304 Not Modified" when the file is unchanged
+        st = path.stat()
+        etag = f'"{st.st_mtime_ns:x}-{st.st_size:x}"'
+        if self.headers.get("If-None-Match") == etag:
+            self.send_response(304)
+            self.send_header("ETag", etag)
+            self.send_header("Cache-Control", "no-cache")
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
+        extra = {"ETag": etag}
+        if path.suffix == ".woff2":
+            extra["Cache-Control"] = "public, max-age=86400"
+        self.send(200, path.read_bytes(), ctype, extra)
+
+    def require_login(self):
+        ip = self.client_address[0]
+        wait = LOCKOUT.blocked(ip)
+        if wait:  # too many wrong passwords from this address: refuse without checking
+            body = b"Too many failed logins. Try again later."
+            self.send_response(429)
+            self.send_header("Retry-After", str(wait))
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return False
+        if self.authorised():
+            LOCKOUT.ok(ip)
+            return True
+        if self.headers.get("Authorization"):  # a wrong Basic password was sent
+            LOCKOUT.fail(ip)
+        # Not signed in: pages go to the login page; API calls get a plain 401 (no browser pop-up)
+        path = urlparse(self.path).path
+        if path.startswith("/api/") or self.command != "GET":
+            self.json({"error": "Login required"}, 401)
+            return False
+        self.send_response(302)
+        self.send_header("Location", "/login")
+        self.send_header("Content-Length", "0")
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        return False
+
+    def secure_cookie(self):
+        return "; Secure" if self.headers.get("X-Forwarded-Proto") == "https" else ""
+
+    def login_post(self):
+        """POST /login {username,password,remember}: sets the session cookie."""
+        ip = self.client_address[0]
+        wait = LOCKOUT.blocked(ip)
+        if wait:
+            return self.send(429, json.dumps({"error": f"Too many attempts. Try again in {wait // 60 + 1} min."}).encode(),
+                             extra={"Retry-After": str(wait)})
+        if self.headers.get("X-Zembo") != "1":
+            return self.json({"error": "Missing X-Zembo header"}, 403)
+        try:
+            n = int(self.headers.get("Content-Length") or 0)
+            body = json.loads(self.rfile.read(min(n, 4096)) or b"{}")
+            u, p = str(body.get("username", "")), str(body.get("password", ""))
+        except (ValueError, json.JSONDecodeError):
+            return self.json({"error": "Invalid request body"}, 400)
+        if hmac.compare_digest(u.encode(), self.user.encode()) & hmac.compare_digest(p.encode(), self.password.encode()):
+            LOCKOUT.ok(ip)
+            token, exp = make_session(self.user, bool(body.get("remember")))
+            age = f"; Max-Age={exp - int(time.time())}" if body.get("remember") else ""
+            return self.send(200, b'{"ok":true}', extra={
+                "Set-Cookie": f"{COOKIE}={token}; Path=/; HttpOnly; SameSite=Strict{age}{self.secure_cookie()}"})
+        LOCKOUT.fail(ip)
+        time.sleep(0.4)  # slows scripted guessing a little
+        return self.json({"error": "Incorrect username or password"}, 401)
+
+    def logout_post(self):
+        if self.headers.get("X-Zembo") != "1":
+            return self.json({"error": "Missing X-Zembo header"}, 403)
+        return self.send(200, b'{"ok":true}', extra={
+            "Set-Cookie": f"{COOKIE}=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0{self.secure_cookie()}"})
+
+    def events(self):
+        """Server-Sent Events: run updates and 'new cron result' notices, pushed live."""
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+        self.send_header("Cache-Control", "no-cache, no-transform")
+        self.send_header("X-Accel-Buffering", "no")  # nginx: do not buffer this stream
+        self.send_header("Connection", "close")
+        self.end_headers()
+        send = lambda s: (self.wfile.write(s.encode("utf-8")), self.wfile.flush())
+        try:
+            send("retry: 3000\n\n")
+            send("event: hello\ndata: {}\n\n")
+            seq = HUB.seq
+            while True:
+                evs, seq = HUB.wait(seq, 15)
+                for _, e in evs:
+                    send(f"event: {e['type']}\ndata: {json.dumps(e)}\n\n")
+                if not evs:
+                    send(": keep-alive\n\n")
+        except (BrokenPipeError, ConnectionResetError, OSError):
+            pass
+
+    def do_POST(self):
+        path = urlparse(self.path).path
+        if path == "/login":
+            return self.login_post()
+        if path == "/logout":
+            return self.logout_post()
+        if not self.require_login():
+            return
+        # Browsers attach saved login credentials to any request, so a custom header (which
+        # other sites cannot add) is required: this blocks cross-site request forgery.
+        if self.headers.get("X-Zembo") != "1":
+            return self.json({"error": "Missing X-Zembo header"}, 403)
+        parts = [p for p in urlparse(self.path).path.split("/") if p]
+        try:
+            n = int(self.headers.get("Content-Length") or 0)
+            body = json.loads(self.rfile.read(min(n, 4096)) or b"{}")
+        except (ValueError, json.JSONDecodeError):
+            return self.json({"error": "Invalid request body"}, 400)
+        try:
+            if parts == ["api", "manual", "run"]:
+                if body.get("all"):
+                    res = RUNNER.start_all(self.user)
+                elif body.get("site") in BY_TABLE:
+                    res = [RUNNER.start(body["site"], self.user)]
+                else:
+                    return self.json({"error": "Unknown website"}, 400)
+                return self.json({"runs": [r for r, _ in res], "started": sum(1 for _, s in res if s)}, 202)
+            return self.json({"error": "Not found"}, 404)
+        except ValueError as e:
+            return self.json({"error": str(e)}, 400)
+        except sqlite3.Error as e:
+            return self.json({"error": f"Database error: {e}"}, 500)
+        except (BrokenPipeError, ConnectionResetError):
+            pass
+
+    def do_GET(self):
+        path = urlparse(self.path).path
+        if path in ("/login", "/login.css", "/login.js") or path.startswith("/fonts/"):
+            if path == "/login" and self.session_ok():  # already signed in
+                self.send_response(302)
+                self.send_header("Location", "/")
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+                return
+            rel = "login.html" if path == "/login" else path.lstrip("/")
+            return self.static(WEB, rel)
+        if not self.require_login():
+            return
+        u = urlparse(self.path)
+        q = {k: v[0] for k, v in parse_qs(u.query).items()}
+        parts = [p for p in u.path.split("/") if p]
+        try:
+            if not parts:
+                return self.static(WEB, "index.html")
+            if parts[0] == "logos" and len(parts) == 2:
+                return self.static(LOGOS, parts[1])
+            if parts[0] == "api":
+                if parts[1:] == ["overview"]:
+                    return self.json(api_overview())
+                if parts[1:] == ["events"]:
+                    return self.events()
+                if parts[1:] == ["manual", "runs"]:
+                    site = q.get("site")
+                    if site and site not in BY_TABLE:
+                        return self.json({"error": "Unknown site"}, 404)
+                    return self.json({"runs": RUNNER.list(site, q.get("limit") or 15),
+                                      "active": RUNNER.active()})
+                if len(parts) == 4 and parts[1:3] == ["manual", "run"] and parts[3].isdigit():
+                    run = RUNNER.get(int(parts[3]))
+                    return self.json(run) if run else self.json({"error": "Unknown run"}, 404)
+                if len(parts) == 3 and parts[1] == "site":
+                    data = api_site(parts[2], q)
+                    return self.json(data) if data else self.json({"error": "Unknown site"}, 404)
+                if len(parts) == 3 and parts[1] == "rows":
+                    if parts[2].endswith(".csv") and parts[2][:-4] in BY_TABLE:
+                        t = parts[2][:-4]
+                        name = f"{t}_{datetime.now():%Y%m%d_%H%M}.csv"
+                        return self.send(200, rows_csv(t, q), "text/csv; charset=utf-8",
+                                         {"Content-Disposition": f'attachment; filename="{name}"'})
+                    data = api_rows(parts[2], q)
+                    return self.json(data) if data else self.json({"error": "Unknown site"}, 404)
+                return self.json({"error": "Not found"}, 404)
+            return self.static(WEB, "/".join(parts))
+        except sqlite3.Error as e:
+            return self.json({"error": f"Database error: {e}"}, 500)
+        except (BrokenPipeError, ConnectionResetError):
+            pass
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--host", default=ENV.get("DASHBOARD_HOST") or "0.0.0.0")
+    ap.add_argument("--port", type=int, default=int(ENV.get("DASHBOARD_PORT") or 8080))
+    a = ap.parse_args()
+    Handler.user = ENV.get("DASHBOARD_USER", "")
+    Handler.password = ENV.get("DASHBOARD_PASSWORD", "")
+    if not Handler.user or not Handler.password:
+        sys.exit("DASHBOARD_USER and DASHBOARD_PASSWORD must be set in .env (login is required).")
+    global RUNNER
+    RUNNER = manual_tests.Runner(
+        DB_PATH, HERE, HUB, max_parallel=int(ENV.get("MANUAL_PARALLEL") or 2),
+        timeout=int(ENV.get("MANUAL_TIMEOUT") or 120),
+        retention_days=int(ENV.get("MANUAL_KEEP_DAYS") or 90))
+    manual_tests.watch_new_checks(HUB, DB_PATH)
+    srv = ThreadingHTTPServer((a.host, a.port), Handler)
+    print(f"Dashboard on http://{a.host}:{a.port}  (database: {DB_PATH}"
+          f"{'' if DB_PATH.exists() else ', not created yet'})")
+    try:
+        srv.serve_forever()
+    except KeyboardInterrupt:
+        pass
+
+
+if __name__ == "__main__":
+    main()

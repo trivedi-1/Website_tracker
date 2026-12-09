@@ -1,0 +1,31 @@
+# ZEMBO dashboard: always-on web service (reads monitor.db, runs manual tests on request).
+# Installed by deploy/install.sh, which fills in @APP_DIR@ and @APP_USER@.
+# Independent of cron: stopping or restarting this service never affects scheduled checks.
+[Unit]
+Description=ZEMBO website monitoring dashboard
+After=network-online.target
+Wants=network-online.target
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+User=@APP_USER@
+WorkingDirectory=@APP_DIR@
+# Settings (DASHBOARD_USER, DASHBOARD_PASSWORD, ...) come from the shared .env
+EnvironmentFile=@APP_DIR@/.env
+Environment=PYTHONUNBUFFERED=1
+ExecStart=/usr/bin/python3 @APP_DIR@/dashboard/dashboard.py
+Restart=always
+RestartSec=5
+# Stopping the service also stops any manual test it started
+KillMode=control-group
+
+# Hardening: the dashboard only needs to write inside its own folder (monitor.db, logs/)
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ReadWritePaths=@APP_DIR@
+ProtectHome=true
+
+[Install]
+WantedBy=multi-user.target

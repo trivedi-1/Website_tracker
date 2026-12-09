@@ -5,6 +5,8 @@ config.env
 # Local data / runtime output
 monitor.db
 *.db
+*.db-shm
+*.db-wal
 logs/
 __pycache__/
 *.pyc
@@ -15,3 +17,11 @@ __pycache__/
 .agents/
 .impeccable/
 skills-lock.json
+
+# Video build output (large, regenerable)
+brag-output/*.mp4
+brag-output/work/node_modules/
+brag-output/work/frames/
+brag-output/work/profile*/
+brag-output/work/stills/
+brag-output/work/*.wav

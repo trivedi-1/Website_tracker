@@ -1,0 +1,54 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="color-scheme" content="dark">
+<title>ZEMBO by Triazine Software · Website monitoring</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 128 128'%3E%3Crect width='128' height='128' rx='28' fill='%23052A52'/%3E%3Cg transform='translate(16 16)'%3E%3Cpath fill='white' fill-rule='evenodd' d='M48 0a48 48 0 1 0 .01 0ZM48 19a29 29 0 1 1-.01 0Z'/%3E%3Ccircle cx='48' cy='48' r='14' fill='%238CC440'/%3E%3C/g%3E%3C/svg%3E">
+<link rel="preload" href="fonts/poppins-600-latin.woff2" as="font" type="font/woff2" crossorigin>
+<script>document.documentElement.dataset.theme=localStorage.getItem("theme")||"light";if(localStorage.getItem("rail")==="closed")document.documentElement.classList.add("rail-closed")</script>
+<link rel="stylesheet" href="styles.css?v=zembo105">
+</head>
+<body>
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+  <symbol id="i-board" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="13" rx="2"/><path d="M7 21h10M12 17v4M7 9h4M7 12.5h2M14 9h3M14 12.5h3"/></symbol>
+  <symbol id="i-slides" viewBox="0 0 24 24"><rect x="6" y="5" width="12" height="14" rx="2"/><path d="M3 8v8M21 8v8"/></symbol>
+  <symbol id="i-table" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 9.5h18M3 14.5h18M9 9.5V20"/></symbol>
+  <symbol id="i-left" viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7"/></symbol>
+  <symbol id="i-right" viewBox="0 0 24 24"><path d="M9 5l7 7-7 7"/></symbol>
+  <symbol id="i-ext" viewBox="0 0 24 24"><path d="M14 4h6v6M20 4l-9 9M18 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5"/></symbol>
+  <symbol id="i-down" viewBox="0 0 24 24"><path d="M12 4v11M7 10l5 5 5-5M5 20h14"/></symbol>
+  <symbol id="i-refresh" viewBox="0 0 24 24"><path d="M20 11a8 8 0 1 0-2.3 5.7M20 5v6h-6"/></symbol>
+  <symbol id="i-sort" viewBox="0 0 24 24"><path d="M8 10l4-4 4 4M8 14l4 4 4-4"/></symbol>
+  <symbol id="i-check" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M8 12.5l2.8 2.8L16 10"/></symbol>
+  <symbol id="i-clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></symbol>
+</svg>
+
+<div class="app">
+  <nav class="rail" id="rail" aria-label="Main">
+        <div class="brand">
+      <svg class="zword" viewBox="0 0 448 96" role="img" aria-label="ZEMBO"><g fill="currentColor"><path d="M0 0H68V18L23 78H68V96H0V78L45 18H0Z"/><path transform="translate(84)" d="M0 0H60V18H19V39H54V57H19V78H60V96H0Z"/><path transform="translate(160)" d="M0 96V0H21L45 40L69 0H90V96H72V32L51 66H39L18 32V96Z"/><path transform="translate(266)" fill-rule="evenodd" d="M0 0H42C57 0 66 9 66 24C66 35 61 42 54 45C64 48 70 57 70 70C70 86 59 96 43 96H0ZM19 18V38H39C45 38 48 34 48 28S45 18 39 18ZM19 56V78H42C48 78 51 74 51 67S48 56 42 56Z"/></g><g transform="translate(352)"><path fill="currentColor" fill-rule="evenodd" d="M48 0a48 48 0 1 0 .01 0ZM48 19a29 29 0 1 1-.01 0Z"/><circle cx="48" cy="48" r="14" fill="#8CC440"/></g></svg>
+      <small>by <span class="tz-b">Triazine</span> <span class="tz-g">Software</span></small>
+    </div>
+    <a class="nav" href="#/" data-nav="overview"><svg class="i"><use href="#i-board"/></svg>Overview</a>
+    <div class="nav-sub" id="navSub">
+      <a class="nav" href="#/site" data-nav="site"><svg class="i"><use href="#i-slides"/></svg>Site pages</a>
+      <button type="button" class="sub-caret" id="subCaret" aria-expanded="false" aria-controls="subnav" aria-label="Show websites"><svg class="i" viewBox="0 0 24 24"><path d="M6 9l6 6 6-6"/></svg></button>
+      <ul class="subnav" id="subnav" aria-label="Websites"></ul>
+    </div>
+    <a class="nav" href="#/data" data-nav="data"><svg class="i"><use href="#i-table"/></svg>Data explorer</a>
+    <div class="rail-foot">
+      <div class="live" id="live"><i></i><span>Live</span></div>
+      <div id="updated">Loading…</div>
+      <button type="button" id="refresh"><svg class="i"><use href="#i-refresh"/></svg>Refresh now</button>
+      <button type="button" id="signout"><svg class="i" viewBox="0 0 24 24"><path d="M15 4h3a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2h-3M10 8l-4 4 4 4M6 12h10"/></svg>Sign out</button>
+    </div>
+  </nav>
+  <button type="button" class="theme-toggle corner" id="themeToggle" aria-pressed="false"><span class="tt-opt" data-t="dark" title="Dark theme"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20.5 14.2A8.5 8.5 0 0 1 9.8 3.5a8.5 8.5 0 1 0 10.7 10.7Z"/></svg></span><span class="tt-opt" data-t="light" title="Light theme"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4.2"/><path d="M12 2.5v2.6M12 18.9v2.6M2.5 12h2.6M18.9 12h2.6M5.3 5.3l1.8 1.8M16.9 16.9l1.8 1.8M18.7 5.3l-1.8 1.8M7.1 16.9l-1.8 1.8"/></svg></span></button>
+  <button type="button" class="rail-toggle" id="railToggle" aria-controls="rail" aria-expanded="true" aria-label="Close side menu"><svg class="i" viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7"/></svg></button>
+  <main id="main" tabindex="-1" aria-live="polite"></main>
+</div>
+<script src="app.js?v=zembo105"></script>
+</body>
+</html>
