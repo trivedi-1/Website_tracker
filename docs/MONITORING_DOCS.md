@@ -170,11 +170,10 @@ sqlite3 monitor.db "SELECT ROUND(100.0*SUM(status='ONLINE')/COUNT(*),2) AS uptim
 | `EMAIL_ENABLED` | all | `true`/`false`: master on/off switch for email |
 | `TIMEOUT` | all | Seconds to wait per request (default 15) |
 | `LOG_LEVEL` | all | `DEBUG` / `INFO` / `WARNING` / `ERROR` |
-| `TARGET_URL`, `LOGIN_URL`, `LOGIN_TEST_EMAIL`, `LOGIN_EXPECT_TEXT`, `LOG_FILE`, `MAIL_FROM_NAME` | e-Notesheet only | Site-specific settings |
 | `<PREFIX>_TARGET_URL`, `<PREFIX>_LOGIN_URL`, `<PREFIX>_LOGIN_TEST_EMAIL`, `<PREFIX>_LOGIN_EXPECT_TEXT`, ... | each login-check site | Per-site override |
 | `<PREFIX>_TARGET_URL`, `<PREFIX>_EXPECT_TEXT` | GPI, Central Portal | Per-site override (content check) |
 
-Prefixes: `VIPATRA_`, `GPI_`, `CENTRAL_`, `CUGL_CC_`, `CUGL_DPNG_`, `CUGL_OLD_`, `MT_MKLICK_`, `MIRROR_`.
+Unprefixed `TARGET_URL`, `LOGIN_*`, `LOG_FILE` and `MAIL_FROM_NAME` are ignored by every monitor. Prefixes: `ENOTESHEET_`, `VIPATRA_`, `GPI_`, `CENTRAL_`, `CUGL_CC_`, `CUGL_DPNG_`, `CUGL_OLD_`, `MT_MKLICK_`, `MIRROR_`.
 
 ---
 

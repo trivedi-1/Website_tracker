@@ -7,10 +7,9 @@ The portal is ONLINE only if BOTH tests pass:
      "not registered" rejection (status=false + message). No OTP is sent.
 Each test retries once after 5s. The result is emailed on every run (when enabled).
 
-Config: shares the e-Notesheet .env in the project root for SMTP, recipients,
-TIMEOUT, EMAIL_ENABLED and LOG_LEVEL. Site-specific keys in .env (TARGET_URL,
-LOGIN_*, LOG_FILE, MAIL_FROM_NAME) belong to e-Notesheet and are ignored here;
-override them for Vipatra with a VIPATRA_ prefix (e.g. VIPATRA_TARGET_URL).
+Config: shares the .env in the project root for SMTP, recipients, TIMEOUT,
+EMAIL_ENABLED and LOG_LEVEL. Site-specific keys (TARGET_URL, LOGIN_*, LOG_FILE,
+MAIL_FROM_NAME) are only read with a VIPATRA_ prefix (e.g. VIPATRA_TARGET_URL).
 Exit codes: 0 = online, 1 = offline, 2 = email failed.
 
 Usage:
@@ -87,7 +86,7 @@ def load_config(path=HERE / ".env"):
     for k in list(cfg) + EXTRA_KEYS:
         if k in os.environ:
             cfg[k] = os.environ[k]
-    # The shared .env is e-Notesheet's: never take its site-specific values.
+    # Site-specific keys come only from VIPATRA_* (or the built-in defaults).
     for k in SITE_KEYS:
         cfg[k] = cfg.get("VIPATRA_" + k) or os.environ.get("VIPATRA_" + k) or DEFAULTS.get(k, "")
     if not cfg["MAIL_FROM_NAME"]:
