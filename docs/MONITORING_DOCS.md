@@ -263,17 +263,16 @@ One codebase, three independent pieces. Scheduling the 9 scripts is done by the 
 
 | File | Installed as | Purpose |
 |---|---|---|
-| `install.sh` | run once (and on every upgrade) | Copies the code to `/opt/zembo`, creates `.env` from the example, creates/upgrades `monitor.db`, installs the dashboard service to run as the user who typed `sudo` (or `APP_USER=name`; no account is created). It does not schedule the monitor scripts (the admin does that) |
-| `zembo-dashboard.service` | `/etc/systemd/system/zembo-dashboard.service` | Dashboard: always on, `Restart=always`, runs as the installing user (root if installed from a root login), only its own folder is writable |
+| `zembo-dashboard.service` | `/etc/systemd/system/zembo-dashboard.service` | Dashboard: always on, `Restart=always`, runs as the user you put in `User=`, only the project folder is writable. Copy it by hand (README, "Deploy on a server") |
 
 ### Day-to-day commands
 
 ```bash
 systemctl status zembo-dashboard            # is the dashboard up?
 journalctl -u zembo-dashboard -f            # dashboard log
-tail -f /opt/zembo/logs/vipatra_monitor.log # one site's log (written by cron and manual runs)
-python3 /opt/zembo/cron/shared/monitor_db.py   # row counts + last result per table
-sudo ./deploy/install.sh                    # upgrade after pulling new code
+tail -f ~/webautomation/logs/vipatra_monitor.log # one site's log (written by cron and manual runs)
+python3 ~/webautomation/cron/shared/monitor_db.py   # row counts + last result per table
+cd ~/webautomation && git pull && sudo systemctl restart zembo-dashboard   # deploy new code
 ```
 
 ### Independence, summarised
@@ -290,5 +289,5 @@ Note: there is no alert if the whole server or cron stops, because nothing watch
 
 * Keep `MONITOR_DB` unset so cron and the dashboard use the same `monitor.db` next to the scripts (cron scripts read it from the real environment, not from `.env`).
 * The database runs in WAL mode (extra `monitor.db-wal` / `-shm` files next to it). Back up with `sqlite3 monitor.db ".backup file"`, or copy all three files together.
-* `ProtectHome=true` in the service means the code must not live under `/home`; the default `/opt/zembo` is fine.
+* The service has `ProtectHome=false` so the project can live in a home folder; keep it that way if it does.
 * An older, separate service (`enotesheet-monitor.service`, from another folder) may exist on the machine; it is not part of this system.

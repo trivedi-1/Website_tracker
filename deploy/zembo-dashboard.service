@@ -1,5 +1,6 @@
 # ZEMBO dashboard: always-on web service (reads monitor.db, runs manual tests on request).
-# Installed by deploy/install.sh, which fills in @APP_DIR@ and @APP_USER@.
+# Install: README.md, "Deploy on a server": a sed one-liner fills in @APP_DIR@ (the clone, e.g.
+# /home/you/webautomation) and @APP_USER@ (the account that owns it), then copies it to /etc/systemd/system/.
 # Independent of cron: stopping or restarting this service never affects scheduled checks.
 [Unit]
 Description=ZEMBO website monitoring dashboard
@@ -25,7 +26,8 @@ NoNewPrivileges=true
 PrivateTmp=true
 ProtectSystem=strict
 ReadWritePaths=@APP_DIR@
-ProtectHome=true
+# (ProtectHome is off on purpose: the project lives in a home folder)
+ProtectHome=false
 
 [Install]
 WantedBy=multi-user.target
