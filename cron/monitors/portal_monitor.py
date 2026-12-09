@@ -7,7 +7,10 @@ The portal is ONLINE only if BOTH tests pass:
      "not registered" rejection (status=false + message). No OTP is sent.
 Each test retries once after 5s. The result is emailed on every run (when enabled).
 
-Config: .env in the project root (environment variables override it).
+Config: .env in the project root (environment variables override it). SMTP, recipients,
+TIMEOUT, EMAIL_ENABLED and LOG_LEVEL are shared by all monitors; this site's own settings
+(TARGET_URL, LOGIN_*, LOG_FILE, MAIL_FROM_NAME) are optional overrides with an ENOTESHEET_
+prefix (e.g. ENOTESHEET_TARGET_URL), like every other monitor.
 Exit codes: 0 = online, 1 = offline, 2 = email failed.
 
 Usage:
@@ -53,6 +56,8 @@ DEFAULTS = {
     "LOG_LEVEL": "INFO",
 }
 EXTRA_KEYS = ["SMTP_USER", "SMTP_PASSWORD", "MAIL_FROM", "MAIL_TO"]
+SITE_KEYS = ["TARGET_URL", "LOGIN_URL", "LOGIN_TEST_EMAIL", "LOGIN_EXPECT_TEXT",
+             "LOG_FILE", "MAIL_FROM_NAME"]
 UA = "Mozilla/5.0 (X11; Linux x86_64) PortalMonitor/1.0"
 RETRIES, RETRY_DELAY = 1, 5
 
@@ -82,6 +87,11 @@ def load_config(path=HERE / ".env"):
     for k in list(cfg) + EXTRA_KEYS:
         if k in os.environ:
             cfg[k] = os.environ[k]
+    # Site-specific keys come only from ENOTESHEET_* (or the built-in defaults), like the other monitors.
+    for k in SITE_KEYS:
+        cfg[k] = cfg.get("ENOTESHEET_" + k) or os.environ.get("ENOTESHEET_" + k) or DEFAULTS.get(k, "")
+    if not cfg["MAIL_FROM_NAME"]:
+        cfg.pop("MAIL_FROM_NAME")
     return cfg
 
 

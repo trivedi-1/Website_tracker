@@ -38,7 +38,7 @@ ZEMBO by Triazine Software monitors **9 websites** and shows the results on a lo
 
 | Script (`cron/monitors/`) | Website | Second check | Expected reply or text | `.env` prefix |
 |---|---|---|---|---|
-| `portal_monitor.py` | e-Notesheet — https://e-notesheet.aavantikagas.com/ | login API | `This email id is not registered with us!` | none |
+| `portal_monitor.py` | e-Notesheet — https://e-notesheet.aavantikagas.com/ | login API | `This email id is not registered with us!` | `ENOTESHEET_` |
 | `vipatra_monitor.py` | Vipatra — https://vipatra.aavantikagas.com/ | login API | `This email id is not registered with us!` | `VIPATRA_` |
 | `mt_mklick_monitor.py` | MT-MKlick — https://sfamt.godfreyphillips.co.in/#/ | login API | `Invalid User` | `MT_MKLICK_` |
 | `mirror_monitor.py` | Mirror — https://secondarysales.godfreyphillips.co.in/#/signin | login API | `Incorrect login credentials` | `MIRROR_` |
@@ -74,7 +74,7 @@ Creates **no user account**: the dashboard service runs as whoever typed `sudo` 
 ## Config — `.env` (template: `.env.example`, chmod 600)
 - Mail: `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASSWORD`, `MAIL_FROM`, `MAIL_TO`, `TIMEOUT`, `EMAIL_ENABLED`, `LOG_LEVEL`.
 - Dashboard: `DASHBOARD_USER`, `DASHBOARD_PASSWORD` (required), `DASHBOARD_HOST`, `DASHBOARD_PORT`, `DASHBOARD_SLOW_MS`.
-- Per-site overrides use the prefix above (e.g. `MIRROR_TARGET_URL`). The unprefixed site keys belong to e-Notesheet only. Environment variables override `.env`.
+- Per-site overrides use the prefix above (e.g. `MIRROR_TARGET_URL`). Unprefixed site keys (`TARGET_URL`, `LOGIN_*`, `LOG_FILE`) are ignored by all 9 monitors, e-Notesheet included (it uses `ENOTESHEET_`). Environment variables override `.env`.
 
 ## Logo
 **Option C** (chosen 2026-12-07): ZEMBO wordmark whose O is a ring with a green "live" dot. Files `brand/zembo-c-live-o.svg` and `-dark.svg`; navy `#052A52` or white letters, green `#8CC440` dot. Inline in `dashboard/web/index.html` and `login.html`; the tab icon is the O on a navy square. Options A and B are unused. The video still shows the old logo. No trademark or similar-logo search has been done.
@@ -90,6 +90,7 @@ Creates **no user account**: the dashboard service runs as whoever typed `sudo` 
 - Mirror UAT — https://uatsecondarysales.godfreyphillips.co.in/#/signin
 
 ## Changelog
+- 2026-12-09 — e-Notesheet now configured like the others: site keys only via `ENOTESHEET_*` (or built-in defaults); unprefixed `TARGET_URL`/`LOG_FILE` removed from `.env.example`. Its log file is now `logs/portal_monitor.log` by default (was `logs/check_site.log` through the old `.env` line). Existing `.env` files with those unprefixed lines still work; they are just ignored.
 - 2026-12-09 — Pushed branch `automationweb-cron-deploy` (commit `7182d32`): whitelist `.gitignore` so it holds only cron, dashboard service, deploy, `.env.example`, README and 3 operations docs. `main` is unchanged and still has the full project.
 - 2026-12-09 — Pushed everything to GitHub (`9ff0d75`). `.gitignore` now excludes `brag-output/*.mp4` and the video build artifacts (node_modules, frames, profile, stills, wav).
 - 2026-12-09 — Deleted `brag-output-long/` (old 44.5 s video) at the user's request. Built and rendered a new 50 s cinematic video in `brag-output/` (ffmpeg `node_modules` moved there from the old folder). Video now has the new logo.
