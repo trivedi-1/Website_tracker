@@ -319,6 +319,7 @@ async function renderSite(s, quiet) {
     </section>
 
     <section class="panel manual" id="manual" style="margin-top:20px" aria-label="Manual test"></section>
+    <section class="panel diag" id="diag" style="margin-top:20px" aria-label="Why the website is down" hidden></section>
 
     <section class="plates" style="margin-top:20px" aria-label="Key figures">
       <div class="plate ${riskUp(k.day && k.day.uptime)}"><span>Uptime 24 h</span><b>${fmtPct(k.day && k.day.uptime)}<small>${k.day && k.day.uptime != null ? "%" : ""}</small></b><em>${checksText(k.day ? k.day.checks : 0)}</em></div>
@@ -368,7 +369,8 @@ async function renderSite(s, quiet) {
 
   slide.querySelectorAll("[data-range]").forEach(b => b.onclick = () => { S.range = b.dataset.range; renderSite(s); });
   recentSlider(s.table, d.recent, d.slow_ms);
-  paintManual(); syncRuns(s.table);
+  paintManual(); syncRuns(s.table); paintDiag();
+  if (S.autoDiag === s.table) { S.autoDiag = null; if (s.state === "down") runDiagnosis(s.table); }
   drawChart(document.getElementById("chart"), d.series, d.slow_ms);
   restoreFocus(slide, fk);
 }
@@ -568,6 +570,62 @@ async function syncRuns(table) {
   } catch (e) { /* the live stream or the next refresh will retry */ }
 }
 
+/* "Find out why": a live, read-only look at ONE down website (DNS, connection, TLS, homepage) */
+S.diag = new Map();
+const diagButtonHTML = table => {
+  const d = S.diag.get(table), busy = d && d.state === "loading";
+  return `<button type="button" class="btn" id="runDiag" ${busy ? "disabled" : ""}>${busy ? "Checking…" : d && d.data ? "Check again" : "Find out why"}</button>`;
+};
+async function runDiagnosis(table) {
+  const cur = S.diag.get(table);
+  if (cur && cur.state === "loading") return;
+  S.diag.set(table, { state: "loading" });
+  paintDiag(); paintManual();
+  try {
+    const r = await fetch("/api/diagnose", { method: "POST", headers: { "Content-Type": "application/json", "X-Zembo": "1" }, body: JSON.stringify({ site: table }) });
+    const d = await r.json().catch(() => ({}));
+    if (r.status === 401 || r.status === 302) { location.href = "/login"; return; }
+    if (!r.ok) throw new Error(d.error || `Server answered ${r.status}`);
+    S.diag.set(table, { state: "done", data: d });
+  } catch (e) { S.diag.set(table, { state: "error", error: e.message || "The check could not run" }); }
+  paintDiag(); paintManual();
+}
+const STEP_MARK = { ok: "✓", warn: "!", fail: "✕", skipped: "–", info: "i" };
+const STEP_WORD = { ok: "Passed", warn: "Warning", fail: "Failed", skipped: "Not tested", info: "For comparison" };
+function diagHTML(s, st) {
+  if (!st) return "";
+  const head = `<div class="panel-head"><div><h3>Why is it down?</h3><p>A live, read-only check from this server: name lookup, connection, secure connection and the homepage. Nothing is saved, no login is attempted, no email is sent.</p></div>${diagButtonHTML(s.table)}</div>`;
+  if (st.state === "loading") return `${head}<div class="mt-live" role="status"><div class="mt-title">${spin("lg")}<div><b>Checking ${esc(s.name)}…</b><span>This takes a few seconds.</span></div></div></div>`;
+  if (st.state === "error") return `${head}<p class="mt-err" role="alert">${esc(st.error)}</p>`;
+  const d = st.data, v = d.verdict, h = d.http || {};
+  const steps = d.steps.map(x => `<li class="dg-${x.status}"><span class="dg-mark" aria-hidden="true">${STEP_MARK[x.status] || "·"}</span><div><b>${esc(x.label)}<span class="sr-only"> — ${STEP_WORD[x.status] || ""}</span></b><span>${esc(x.detail)}${x.ms != null ? ` <em>· ${fmtMs(x.ms)} ms</em>` : ""}</span></div></li>`).join("");
+  const list = (title, arr) => arr && arr.length ? `<div><h4>${title}</h4><ul>${arr.map(t => `<li>${esc(t)}</li>`).join("")}</ul></div>` : "";
+  const m2 = s.last && s.last.status !== "ONLINE" && /http=(\d{3})/.exec(s.last.check2_detail || "");
+  const hint = v.level === "ok" && m2 && +m2[1] >= 400
+    ? `<p class="dg-hint"><b>So the problem is the second check.</b> The homepage is reachable, but the ${s.check === "login" ? "login service" : "page content check"} answered HTTP ${m2[1]}. ${m2[1] === "403" ? "A 403 only from this server usually means the website's firewall blocks this server's IP address for that service: ask the website's owner to allow it." : "Ask the website's team about that service."}</p>` : "";
+  const rec = s.last && s.last.status !== "ONLINE"
+    ? `<p class="dg-rec"><b>What the monitor recorded</b> (${dayTime(s.last.checked_at)}${s.last.source === "manual" ? ", manual test" : ""}): ${esc(check2Text(s.last))}${s.last.error ? ` · ${esc(s.last.error)}` : ""}</p>` : "";
+  const hdrs = Object.entries(h.headers || {}).map(([k, val]) => `<div><dt>${esc(k)}</dt><dd>${esc(val)}</dd></div>`).join("");
+  const more = h.title || h.excerpt || hdrs
+    ? `<details class="dg-more"><summary>What the website sent back</summary>${h.title ? `<p><b>Page title:</b> ${esc(h.title)}</p>` : ""}${h.excerpt ? `<p class="dg-excerpt">${esc(h.excerpt)}</p>` : ""}${hdrs ? `<dl class="dg-hdrs">${hdrs}</dl>` : ""}${h.final_url && h.final_url !== d.url ? `<p><b>Ended up at:</b> ${esc(h.final_url)}</p>` : ""}</details>` : "";
+  return `${head}<div class="dg-verdict ${esc(v.level)}" role="status"><b>${esc(v.title)}</b><span>${esc(v.summary)}</span></div>
+    <ol class="dg-steps">${steps}</ol>
+    ${rec}${hint}
+    <div class="dg-cols">${list("Likely causes", v.causes)}${list("What to do", v.actions)}</div>
+    ${more}
+    <p class="dg-foot">Checked ${dayTime(d.checked_at)} from this server · took ${fmtMs(d.elapsed_ms)} ms${d.cached ? ` · result from ${d.age_s} s ago` : ""}</p>`;
+}
+function paintDiag() {
+  const el = document.getElementById("diag");
+  if (!el || !sites().length) return;
+  const s = sites()[S.siteIndex];
+  const st = s && S.diag.get(s.table);
+  el.hidden = !st;
+  el.innerHTML = s ? diagHTML(s, st) : "";
+  const b = document.getElementById("runDiag");
+  if (b && el.contains(b)) b.onclick = () => runDiagnosis(s.table);
+}
+
 /* site page: the "Manual test" panel */
 function manualPanelHTML(s) {
   const runs = runsFor(s.table), cur = runs[0], busy = isActive(cur);
@@ -589,7 +647,7 @@ function manualPanelHTML(s) {
   }
   const hist = runs.slice(1, 6).map(r => `<tr><td>${dayTime(r.requested_at)}</td><td>${runChip(r)}</td><td>${r.http_code ?? "—"}</td><td>${r.response_ms != null ? fmtMs(r.response_ms) + " ms" : "—"}</td><td class="dim">${esc(r.triggered_by || "")}</td></tr>`).join("");
   return `<div class="panel-head"><div><h3>Manual test</h3><p>Runs the same two checks as the scheduled monitor, right now. The result updates the current status. Uptime figures count scheduled checks only. No email is sent.</p></div>
-    <button type="button" class="btn gold" id="runTest" ${busy ? "disabled" : ""}>${busy ? "Test in progress…" : "Run test now"}</button></div>
+    <div class="btn-row"><button type="button" class="btn gold" id="runTest" ${busy ? "disabled" : ""}>${busy ? "Test in progress…" : "Run test now"}</button>${s.state === "down" ? diagButtonHTML(s.table) : ""}</div></div>
     ${S.manualError ? `<p class="mt-err" role="alert">${esc(S.manualError)}</p>` : ""}${body}
     ${hist ? `<div class="table-wrap mt-hist"><table><thead><tr><th>Earlier manual tests</th><th>Result</th><th>HTTP</th><th>Response</th><th>By</th></tr></thead><tbody>${hist}</tbody></table></div>` : ""}`;
 }
@@ -602,6 +660,8 @@ function paintManual() {
   const hm = document.getElementById("heroMan"); if (hm) hm.textContent = manualLineText(s.table);
   const hc = document.querySelector(".hero-side .chip"); if (hc) hc.outerHTML = chip(effState(s), "xl");
   renderRailSites();
+  const db = document.getElementById("runDiag");
+  if (db) db.onclick = () => runDiagnosis(s.table);
   const b = document.getElementById("runTest");
   if (b) b.onclick = async () => {
     S.manualError = ""; b.disabled = true; b.textContent = "Starting…";
@@ -633,10 +693,18 @@ function manualFailed(s) {
 function statusCell(s) {
   const a = activeRun(s.table), mf = !a && s.state !== "down" ? manualFailed(s) : null;
   const shown = a ? testingChip(a) : mf ? `<span class="chip slow">Attention</span><small class="mf-note">Manual test failed</small>` : chip(s.state);
-  return `${shown}<button type="button" class="mini-test" data-test="${s.table}" ${a ? "disabled" : ""} aria-label="Run a test for ${esc(s.name)}">${a ? "Testing…" : "Test now"}</button>`;
+  const why = s.state === "down" && !a ? `<button type="button" class="mini-test why" data-why="${s.table}" aria-label="Find out why ${esc(s.name)} is down">Why?</button>` : "";
+  return `${shown}<button type="button" class="mini-test" data-test="${s.table}" ${a ? "disabled" : ""} aria-label="Run a test for ${esc(s.name)}">${a ? "Testing…" : "Test now"}</button>${why}`;
 }
+document.addEventListener("click", e => {
+  const w = e.target.closest("[data-why]");
+  if (!w) return;
+  e.preventDefault(); e.stopPropagation(); // the row is a link: open the site page and diagnose there
+  S.autoDiag = w.dataset.why;
+  location.hash = `#/site/${w.dataset.why}`;
+});
 document.addEventListener("click", async e => {
-  const b = e.target.closest(".mini-test");
+  const b = e.target.closest(".mini-test:not(.why)");
   if (!b) return;
   e.preventDefault(); e.stopPropagation(); // the row itself is a link: don't open the site page
   b.disabled = true; b.textContent = "Starting…";
