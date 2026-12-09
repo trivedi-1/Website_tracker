@@ -206,6 +206,9 @@ h2 .count{font:600 15px var(--text);color:var(--muted)}
 
 .empty{display:grid;place-items:center;text-align:center;gap:8px;padding:30px 16px;color:var(--chalk-2)}
 .empty svg{width:34px;height:34px;color:var(--ok)}
+.empty.bad svg,.empty.bad b{color:var(--down)}
+.empty.bad{background:rgba(255,93,93,.08);border:1px solid rgba(255,93,93,.35);border-radius:var(--r-sm,10px);margin-bottom:12px}
+[data-theme="light"] .empty.bad svg,[data-theme="light"] .empty.bad b{color:var(--down-deep)}
 .empty b{font:700 20px var(--display);color:var(--chalk)}
 
 /* ---------- tables ---------- */
@@ -414,7 +417,7 @@ td .chip{font-size:12px;padding:3px 9px 3px 7px}
 .subnav a{display:flex;align-items:center;gap:9px;padding:7px 8px;border-radius:8px;font:500 13.5px var(--text);color:var(--chalk-2);text-decoration:none}
 .subnav a:hover{background:var(--pitch-3);color:var(--chalk)}
 .subnav a[aria-current="true"]{background:var(--pitch-4);color:var(--chalk);box-shadow:inset 0 0 0 1px var(--line)}
-.subnav .dd-state{font-size:11px}
+.subnav .dd-state{font-size:12px}
 .subnav .dd-state{display:none}.subnav a{padding:7px 8px}
 
 /* ---------- ZEMBO logo ---------- */
@@ -559,7 +562,7 @@ h3{font-family:var(--text);font-weight:600;letter-spacing:-.005em}
 [data-theme="light"] .dd-state.slow{color:#c85d00}
 .plate.r-warn b,[data-theme="dark"] .plate.r-warn b{color:#ff8a1c}
 .chart .thr{stroke:#ff8a1c}.chart .thr-label{fill:#ff8a1c}
-.mf-note{display:block;font-size:11.5px;font-weight:600;color:#ff9a33;margin-top:2px}
+.mf-note{display:block;font-size:12px;font-weight:600;color:#ff9a33;margin-top:2px}
 [data-theme="light"] .mf-note{color:#c85d00}
 @media (prefers-reduced-motion:reduce){
   .chip.slow::before,.dot i.slow,.sdot.slow,.dd-dot.slow,.hl-dot.warn{animation:none;box-shadow:0 0 8px 3px rgba(255,138,28,.85)}
@@ -1108,7 +1111,7 @@ h2::before{content:none}
   [data-theme] .live i,[data-theme] .chip.online::before,[data-theme] .chip.slow::before,[data-theme] .chip.down::before{animation:none!important}}
 
 /* "Manual" tag under the time in Recent checks */
-td small.src{display:block;font-size:11px;color:var(--muted)}
+td small.src{display:block;font-size:12px;color:var(--muted)}
 
 /* the colour key is only a key: no movement or glow */
 [data-theme] .legend .ball.ball{animation:none!important;box-shadow:none!important}

@@ -45,6 +45,18 @@ function ballsHTML(list, n, cls = "") {
   const label = `Last ${list.length} checks: ${list.length - down - slow} online, ${slow} need attention, ${down} down`;
   return `<div class="balls ${cls}" role="img" aria-label="${label}">${empty}${balls}</div>`;
 }
+/* A background refresh rebuilds the page. Remember which control the keyboard was on, then put the focus back. */
+function focusKey(root) {
+  const a = document.activeElement;
+  if (!a || a === document.body || !root.contains(a)) return null;
+  const k = Object.keys(a.dataset)[0];
+  if (k) return `[data-${k.replace(/[A-Z]/g, m => "-" + m.toLowerCase())}="${CSS.escape(a.dataset[k])}"]`;
+  return a.id ? `#${CSS.escape(a.id)}` : null;
+}
+function restoreFocus(root, key) { if (key) root.querySelector(key)?.focus({ preventScroll: true }); }
+/* nothing to refresh while the tab is hidden: catch up as soon as it is shown again */
+function skipWhenHidden() { if (document.hidden) { S.stale = true; return true; } return false; }
+document.addEventListener("visibilitychange", () => { if (!document.hidden && S.stale) { S.stale = false; route(); } });
 async function api(path) {
   const r = await fetch(new URL(path, location.origin), { headers: { Accept: "application/json" } });
   if (r.status === 401) { location.replace("/login"); throw new Error("Signed out"); }
@@ -103,7 +115,7 @@ async function showOverview() {
   if (!S.overview) main.innerHTML = `<div class="skel" style="height:46px;width:40%"></div><div class="skel" style="height:120px;margin-top:26px"></div><div class="skel" style="height:520px;margin-top:30px"></div>`;
   try { await loadOverview(); } catch (e) { setLive(false, "Retrying in 60 s"); main.innerHTML = errorBox(e); S.timer = setInterval(showOverview, REFRESH_MS); return; }
   renderOverview();
-  S.timer = setInterval(async () => { try { await loadOverview(); renderOverview(true); } catch (e) { setLive(false, "Retrying in 60 s"); } }, REFRESH_MS);
+  S.timer = setInterval(async () => { if (skipWhenHidden()) return; try { await loadOverview(); renderOverview(true); } catch (e) { setLive(false, "Retrying in 60 s"); } }, REFRESH_MS);
 }
 
 /* second check under the site name: "Login check · Pass · Invalid User." */
@@ -125,6 +137,7 @@ function renderOverview(quiet) {
   const avgs = withData.map(s => s.day.avg_ms).filter(v => v != null);
   const avg = avgs.length ? Math.round(avgs.reduce((a, b) => a + b, 0) / avgs.length) : null;
   const latest = withData.map(s => s.last.checked_at).sort().pop();
+  const fk = quiet ? focusKey(main) : null;
 
   let headline;
   if (!withData.length) headline = `No checks recorded yet`;
@@ -137,7 +150,7 @@ function renderOverview(quiet) {
       ${logo(s)}
       <div class="site-cell"><b>${esc(s.name)}</b><span>${esc(s.url)}</span>${overviewCheck2(s)}<span class="chk2 man" data-man="${s.table}">${esc(manualLineText(s.table))}</span></div>
       <div class="st">${statusCell(s)}</div>
-      <div class="num">${fmtPct(s.day.uptime)}<small>${s.day.uptime == null ? "" : "%"}</small></div>
+      <div class="num"${s.day.uptime == null ? ' title="No scheduled checks in the last 24 h (manual tests are not counted)"' : ""}>${fmtPct(s.day.uptime)}<small>${s.day.uptime == null ? "" : "%"}</small></div>
       <div class="num">${fmtMs(s.last && s.last.response_ms)}<small>${s.last && s.last.response_ms != null ? "ms" : ""}</small></div>
       ${s.balls.length ? ballsHTML(s.balls.slice(-20), 20) : `<span class="dim">Waiting for the first check</span>`}
       <span class="go">${icon("right")}</span>
@@ -153,8 +166,8 @@ function renderOverview(quiet) {
       <div id="manualBanner" aria-live="polite"></div>
       ${S.overview.db_exists ? "" : `<div class="notice"><b>monitor.db not found.</b> It's created automatically the first time a monitor script runs.</div>`}
       <section class="plates" aria-label="Summary">
-        <div class="plate ${down.length ? "r-bad" : slow.length ? "r-warn" : withData.length ? "r-ok" : ""}" style="--i:0"><span>Online now</span><b>${up}<small>/ ${list.length}</small></b><em>${slow.length ? `${slow.length} need${slow.length === 1 ? "s" : ""} attention` : "Nothing needs attention"}</em></div>
-        <div class="plate ${dayChecks ? riskUp(100 * dayUp / dayChecks) : ""}" style="--i:1"><span>Uptime, last 24 h</span><b>${dayChecks ? fmtPct(100 * dayUp / dayChecks) : "—"}<small>${dayChecks ? "%" : ""}</small></b><em>${dayChecks.toLocaleString("en-IN")} checks across all sites</em></div>
+        <div class="plate ${down.length ? "r-bad" : slow.length ? "r-warn" : withData.length ? "r-ok" : ""}" style="--i:0"><span>Online now</span><b>${up}<small>/ ${list.length}</small></b><em>${down.length + slow.length ? `${down.length + slow.length} ${down.length + slow.length === 1 ? "site needs" : "sites need"} attention` : "Nothing needs attention"}</em></div>
+        <div class="plate ${dayChecks ? riskUp(100 * dayUp / dayChecks) : ""}" style="--i:1"><span>Uptime, last 24 h</span><b>${dayChecks ? fmtPct(100 * dayUp / dayChecks) : "—"}<small>${dayChecks ? "%" : ""}</small></b><em>${dayChecks ? `${dayChecks.toLocaleString("en-IN")} scheduled ${dayChecks === 1 ? "check" : "checks"} across all sites` : "No scheduled checks yet · manual tests aren't counted"}</em></div>
         <div class="plate ${riskMs(avg, S.overview.slow_ms)}" style="--i:2"><span>Average response</span><b>${fmtMs(avg)}<small>${avg != null ? "ms" : ""}</small></b><em>Mean of each site's 24 h average</em></div>
         <div class="plate ${down.length ? "alert r-bad" : "r-ok"}" style="--i:3"><span>Down right now</span><b>${down.length}</b><em>${down.length ? esc(down.map(s => s.name).join(", ")) : "No open outages"}</em></div>
       </section>
@@ -168,6 +181,7 @@ function renderOverview(quiet) {
   S.firstPaint = false;
   document.getElementById("testAll").onclick = testAll;
   paintOverviewManual();
+  restoreFocus(main, fk);
 }
 
 /* the board leans toward the pointer: a little parallax, never enough to blur text */
@@ -210,7 +224,7 @@ async function showSite(table) {
     void slide.offsetWidth; slide.style.transition = ""; slide.classList.remove("out-l", "out-r");
   }
   await renderSite(s);
-  S.timer = setInterval(() => renderSite(s, true), REFRESH_MS);
+  S.timer = setInterval(() => { if (!skipWhenHidden()) renderSite(s, true); }, REFRESH_MS);
 }
 
 function go(step) {
@@ -244,11 +258,19 @@ function siteSkeleton(s) {
 }
 
 /* "http=400 msg=Invalid User." -> "Invalid User." ; content checks keep their text */
+const HTTP_NAMES = { 400: "Bad Request", 401: "Unauthorized", 403: "Forbidden", 404: "Not Found", 429: "Too Many Requests", 500: "Server Error", 502: "Bad Gateway", 503: "Unavailable", 504: "Gateway Timeout" };
 function check2Text(r) {
   const d = r.check2_detail || "";
   const m = d.match(/msg=(.*)$/);
-  return m ? m[1] : d;
+  const msg = m ? m[1].trim() : d;
+  if (m && (!msg || msg === "(none)")) { // the login service sent no message: say what actually happened
+    const code = (d.match(/http=(\d+)/) || [])[1];
+    return code ? `HTTP ${code}${HTTP_NAMES[code] ? " " + HTTP_NAMES[code] : ""}: no usable reply from the login service` : "No reply from the login service";
+  }
+  return msg;
 }
+/* "No scheduled checks yet" instead of a bare "0 checks"; "1 check" not "1 checks" */
+const checksText = n => !n ? "No scheduled checks yet" : `${n.toLocaleString("en-IN")} ${n === 1 ? "check" : "checks"}`;
 
 async function renderSite(s, quiet) {
   const slide = document.getElementById("slide");
@@ -261,6 +283,18 @@ async function renderSite(s, quiet) {
     ? "Homepage must return HTTP 200 and the login API must reject an unregistered email with the expected message."
     : "Homepage must return HTTP 200 and contain the site's expected text.";
   const ranges = [["24h", "24 h"], ["7d", "7 days"], ["30d", "30 days"], ["all", "All"]];
+  const fk = quiet ? focusKey(slide) : null; // a background refresh must not drop the keyboard focus
+
+  /* Outages are built from scheduled checks only. A site that is DOWN now but has no open outage
+     (e.g. it only failed in manual tests) must not sit next to a green "No outages recorded". */
+  let failingNow = "";
+  if (s.state === "down" && !d.incidents.some(i => i.ongoing)) {
+    const run = []; for (const r of d.recent) { if (r.status === "ONLINE") break; run.push(r); }
+    if (run.length) {
+      const manualOnly = run.every(r => r.source === "manual"), full = run.length === d.recent.length;
+      failingNow = `<div class="empty bad" role="status">${icon("clock")}<b>Currently failing</b><span>${full ? "At least since" : "Since"} ${dayTime(run[run.length - 1].checked_at)} · ${run.length} failed ${run.length === 1 ? "check" : "checks"}${manualOnly ? ", manual tests only: no scheduled check has failed yet" : ""}.</span></div>`;
+    }
+  }
 
   slide.innerHTML = `
     <section class="panel site-hero">
@@ -287,9 +321,9 @@ async function renderSite(s, quiet) {
     <section class="panel manual" id="manual" style="margin-top:20px" aria-label="Manual test"></section>
 
     <section class="plates" style="margin-top:20px" aria-label="Key figures">
-      <div class="plate ${riskUp(k.day && k.day.uptime)}"><span>Uptime 24 h</span><b>${fmtPct(k.day && k.day.uptime)}<small>${k.day && k.day.uptime != null ? "%" : ""}</small></b><em>${k.day ? k.day.checks : 0} checks</em></div>
-      <div class="plate ${riskUp(k.week && k.week.uptime)}"><span>Uptime 7 days</span><b>${fmtPct(k.week && k.week.uptime)}<small>${k.week && k.week.uptime != null ? "%" : ""}</small></b><em>${k.week ? k.week.checks : 0} checks</em></div>
-      <div class="plate ${riskUp(k.month && k.month.uptime)}"><span>Uptime 30 days</span><b>${fmtPct(k.month && k.month.uptime)}<small>${k.month && k.month.uptime != null ? "%" : ""}</small></b><em>${k.month ? k.month.checks : 0} checks</em></div>
+      <div class="plate ${riskUp(k.day && k.day.uptime)}"><span>Uptime 24 h</span><b>${fmtPct(k.day && k.day.uptime)}<small>${k.day && k.day.uptime != null ? "%" : ""}</small></b><em>${checksText(k.day ? k.day.checks : 0)}</em></div>
+      <div class="plate ${riskUp(k.week && k.week.uptime)}"><span>Uptime 7 days</span><b>${fmtPct(k.week && k.week.uptime)}<small>${k.week && k.week.uptime != null ? "%" : ""}</small></b><em>${checksText(k.week ? k.week.checks : 0)}</em></div>
+      <div class="plate ${riskUp(k.month && k.month.uptime)}"><span>Uptime 30 days</span><b>${fmtPct(k.month && k.month.uptime)}<small>${k.month && k.month.uptime != null ? "%" : ""}</small></b><em>${checksText(k.month ? k.month.checks : 0)}</em></div>
       <div class="plate ${riskMs(k.avg_ms, d.slow_ms)}"><span>Avg response</span><b>${fmtMs(k.avg_ms)}<small>${k.avg_ms != null ? "ms" : ""}</small></b><em>In the selected range</em></div>
       <div class="plate ${riskMs(k.p95_ms, d.slow_ms)}"><span>Slowest 5 %</span><b>${fmtMs(k.p95_ms)}<small>${k.p95_ms != null ? "ms" : ""}</small></b><em>95th percentile response</em></div>
     </section>
@@ -304,18 +338,19 @@ async function renderSite(s, quiet) {
 
     <section class="panel" style="margin-top:20px">
       <div class="panel-head"><div><h3>Last ${d.balls.length} checks</h3><p>Oldest on the left, newest on the right · hover a square for its details</p></div></div>
-      ${d.balls.length ? ballsHTML(d.balls, 60, "lg") : `<p class="dim">No checks yet.</p>`}
+      ${d.balls.length ? ballsHTML(d.balls, d.balls.length, "lg") : `<p class="dim">No checks yet.</p>`}
       <div class="legend"><span><i class="ball"></i>Online</span><span class="att-key" tabindex="0" role="button" aria-describedby="attTip"><i class="ball slow"></i><b>Attention</b></span><span><i class="ball down"></i>Down</span></div>
     </section>
 
     <div class="grid2">
       <section class="panel">
         <div class="panel-head"><div><h3>Outages</h3><p>Consecutive failed checks, in the selected range</p></div></div>
+        ${failingNow}
         ${d.incidents.length ? `<div class="incidents">${d.incidents.map(i => `
           <div class="inc ${i.ongoing ? "" : "closed"}">${chip(i.ongoing ? "down" : "nodata")}
             <div><b>${dayTime(i.start)} → ${i.ongoing ? "ongoing" : dayTime(i.end)}</b><small>${esc(i.reason)}${i.http_code ? ` · HTTP ${i.http_code}` : ""} · ${i.checks} failed ${i.checks === 1 ? "check" : "checks"}</small></div>
             <div class="dur">${dur(i.duration_s)}</div></div>`).join("")}</div>`
-          : `<div class="empty">${icon("check")}<b>No outages recorded</b><span>Every check in this range passed.</span></div>`}
+          : failingNow ? "" : `<div class="empty">${icon("check")}<b>No outages recorded</b><span>Every check in this range passed.</span></div>`}
       </section>
       <section class="panel">
         <div class="panel-head"><div><h3>Recent checks</h3><p>Latest ${d.recent.length}, ${RECENT_PER_SLIDE} per slide · full history in the <a href="#/data/${s.table}/only">data explorer</a></p></div></div>
@@ -335,6 +370,7 @@ async function renderSite(s, quiet) {
   recentSlider(s.table, d.recent, d.slow_ms);
   paintManual(); syncRuns(s.table);
   drawChart(document.getElementById("chart"), d.series, d.slow_ms);
+  restoreFocus(slide, fk);
 }
 
 /* "Recent checks" as a slider: newest first, a fixed number per slide, as many slides as needed */
@@ -428,7 +464,7 @@ async function showData(table) {
   }
   if (!only) document.getElementById("siteList").innerHTML = list.map(s => `
     <a class="site-btn" href="#/data/${s.table}" aria-current="${s.table === table}">
-      ${logo(s)}<span><b>${esc(s.name)}</b><small>${s.total.toLocaleString("en-IN")} rows</small></span><i class="sdot ${s.state}" title="${STATE_LABEL[s.state]}"></i></a>`).join("");
+      ${logo(s)}<span><b>${esc(s.name)}</b><small>${s.total.toLocaleString("en-IN")} ${s.total === 1 ? "row" : "rows"}</small></span><i class="sdot ${s.state}" title="${STATE_LABEL[s.state]}"></i></a>`).join("");
   loadRows();
 }
 
@@ -447,7 +483,7 @@ async function loadRows() {
       <a class="btn gold" href="${csv}">${icon("down")}Download CSV</a>
     </div>
     <form class="toolbar" id="filters">
-      <label class="field">Status<select name="status"><option value="">All</option><option value="ONLINE" ${f.status === "ONLINE" ? "selected" : ""}>Online</option><option value="OFFLINE" ${f.status === "OFFLINE" ? "selected" : ""}>Offline</option></select></label>
+      <label class="field">Status<select name="status"><option value="">All</option><option value="ONLINE" ${f.status === "ONLINE" ? "selected" : ""}>Online</option><option value="OFFLINE" ${f.status === "OFFLINE" ? "selected" : ""}>Down</option></select></label>
       <label class="field">From<input type="date" name="from" value="${esc(f.from)}"></label>
       <label class="field">To<input type="date" name="to" value="${esc(f.to)}"></label>
       <label class="field" style="flex:1;min-width:180px">Search errors<input type="search" name="q" value="${esc(f.q)}" placeholder="e.g. Timeout, 502, SSL"></label>
@@ -465,7 +501,9 @@ async function loadRows() {
       <div class="pager"><span>Page ${d.page} of ${d.pages}</span><div>
         <button class="btn" type="button" data-page="${d.page - 1}" ${d.page <= 1 ? "disabled" : ""}>${icon("left")}Newer</button>
         <button class="btn" type="button" data-page="${d.page + 1}" ${d.page >= d.pages ? "disabled" : ""}>Older${icon("right")}</button></div></div>`
-      : `<div class="empty"><b>No rows match</b><span>${d.total === 0 && !f.status && !f.from && !f.to && !f.q ? "This website has no checks recorded yet." : "Try clearing the filters."}</span></div>`}`;
+      : (d.total === 0 && !f.status && !f.from && !f.to && !f.q
+        ? `<div class="empty"><b>No scheduled checks saved yet</b><span>This list holds the scheduled (cron) checks. Manual tests are stored separately and are shown on <a href="#/site/${esc(f.table)}">the website's page</a>.</span></div>`
+        : `<div class="empty"><b>No rows match</b><span>Try clearing the filters.</span></div>`)}`;
 
   const form = box.querySelector("#filters");
   form.addEventListener("change", e => { if (e.target.name !== "q") apply(); });
