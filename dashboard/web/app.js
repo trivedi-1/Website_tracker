@@ -3,7 +3,7 @@
 
 const main = document.getElementById("main");
 const REFRESH_MS = 60_000;
-const S = { overview: null, siteIndex: 0, range: "7d", data: { table: null, status: "", from: "", to: "", q: "", page: 1, size: 25, sort: "id", dir: "desc" }, timer: null, firstPaint: true };
+const S = { overview: null, siteIndex: 0, range: "7d", data: { table: null, status: "", source: "", from: "", to: "", q: "", page: 1, size: 25, sort: "id", dir: "desc" }, timer: null, firstPaint: true };
 
 /* ---------- helpers ---------- */
 const esc = v => String(v ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
@@ -470,13 +470,13 @@ async function showData(table) {
 
 async function loadRows() {
   const box = document.getElementById("rows"), f = S.data, s = sites().find(x => x.table === f.table);
-  const qs = new URLSearchParams({ status: f.status, from: f.from, to: f.to, q: f.q, page: f.page, size: f.size, sort: f.sort, dir: f.dir });
+  const qs = new URLSearchParams({ status: f.status, source: f.source, from: f.from, to: f.to, q: f.q, page: f.page, size: f.size, sort: f.sort, dir: f.dir });
   if (!box.querySelector("table")) box.innerHTML = `<div class="skel" style="height:420px"></div>`;
   let d;
   try { d = await api(`/api/rows/${f.table}?${qs}`); } catch (e) { box.innerHTML = errorBox(e); return; }
   const cols = [["id", "#"], ["checked_at", "Checked at"], ["status", "Status"], ["http_code", "HTTP"], ["response_ms", "Response"], ["check2_ok", "Second check"], [null, "Check detail"], [null, "Error"], ["email_status", "Email"]];
   const th = ([k, l]) => k ? `<th><button type="button" data-sort="${k}" ${f.sort === k ? "data-active" : ""} aria-label="Sort by ${l}">${l}${icon("sort")}</button></th>` : `<th>${l}</th>`;
-  const csv = `/api/rows/${f.table}.csv?${new URLSearchParams({ status: f.status, from: f.from, to: f.to, q: f.q, sort: f.sort, dir: f.dir })}`;
+  const csv = `/api/rows/${f.table}.csv?${new URLSearchParams({ status: f.status, source: f.source, from: f.from, to: f.to, q: f.q, sort: f.sort, dir: f.dir })}`;
   box.innerHTML = `
     <div class="panel-head">
       <div style="display:flex;gap:14px;align-items:center">${logo(s)}<div><h3>${esc(s.name)}</h3><p>${d.total.toLocaleString("en-IN")} matching ${d.total === 1 ? "row" : "rows"} · table <code>${esc(f.table)}</code></p></div></div>
@@ -484,6 +484,7 @@ async function loadRows() {
     </div>
     <form class="toolbar" id="filters">
       <label class="field">Status<select name="status"><option value="">All</option><option value="ONLINE" ${f.status === "ONLINE" ? "selected" : ""}>Online</option><option value="OFFLINE" ${f.status === "OFFLINE" ? "selected" : ""}>Down</option></select></label>
+      <label class="field">Source<select name="source"><option value="">All</option><option value="scheduled" ${f.source === "scheduled" ? "selected" : ""}>Scheduled</option><option value="manual" ${f.source === "manual" ? "selected" : ""}>Manual tests</option></select></label>
       <label class="field">From<input type="date" name="from" value="${esc(f.from)}"></label>
       <label class="field">To<input type="date" name="to" value="${esc(f.to)}"></label>
       <label class="field" style="flex:1;min-width:180px">Search errors<input type="search" name="q" value="${esc(f.q)}" placeholder="e.g. Timeout, 502, SSL"></label>
@@ -493,7 +494,7 @@ async function loadRows() {
     ${d.rows.length ? `<div class="table-wrap"><table>
       <thead><tr>${cols.map(th).join("")}</tr></thead>
       <tbody>${d.rows.map(r => `<tr>
-        <td class="dim">${r.id}</td><td style="white-space:nowrap">${esc(r.checked_at)}</td><td>${chip(r.state)}</td>
+        <td class="dim">${r.source === "manual" ? "M" : ""}${r.id}</td><td style="white-space:nowrap">${esc(r.checked_at)}${r.source === "manual" ? '<small class="src">Manual test</small>' : ""}</td><td>${chip(r.state)}</td>
         <td>${r.http_code ?? "—"} <span class="dim">${esc(r.http_reason || "")}</span></td><td style="white-space:nowrap">${fmtMs(r.response_ms)} ms</td>
         <td>${r.check2_ok ? "Pass" : "Fail"} <span class="dim">(${esc(r.check2_type || "—")})</span></td>
         <td class="wrap">${esc(r.check2_detail || "—")}</td><td class="wrap ${r.error ? "err" : ""}">${esc(r.error || "—")}</td>
@@ -501,16 +502,16 @@ async function loadRows() {
       <div class="pager"><span>Page ${d.page} of ${d.pages}</span><div>
         <button class="btn" type="button" data-page="${d.page - 1}" ${d.page <= 1 ? "disabled" : ""}>${icon("left")}Newer</button>
         <button class="btn" type="button" data-page="${d.page + 1}" ${d.page >= d.pages ? "disabled" : ""}>Older${icon("right")}</button></div></div>`
-      : (d.total === 0 && !f.status && !f.from && !f.to && !f.q
-        ? `<div class="empty"><b>No scheduled checks saved yet</b><span>This list holds the scheduled (cron) checks. Manual tests are stored separately and are shown on <a href="#/site/${esc(f.table)}">the website's page</a>.</span></div>`
+      : (d.total === 0 && !f.status && !f.source && !f.from && !f.to && !f.q
+        ? `<div class="empty"><b>No checks saved yet</b><span>Scheduled (cron) checks and manual tests both appear here once they have run.</span></div>`
         : `<div class="empty"><b>No rows match</b><span>Try clearing the filters.</span></div>`)}`;
 
   const form = box.querySelector("#filters");
   form.addEventListener("change", e => { if (e.target.name !== "q") apply(); });
   form.addEventListener("submit", e => { e.preventDefault(); apply(); });
   let deb; form.q.addEventListener("input", () => { clearTimeout(deb); deb = setTimeout(apply, 400); });
-  function apply() { Object.assign(f, { status: form.status.value, from: form.from.value, to: form.to.value, q: form.q.value, size: +form.size.value, page: 1 }); loadRows(); }
-  box.querySelector("#clear").onclick = () => { Object.assign(f, { status: "", from: "", to: "", q: "", page: 1 }); loadRows(); };
+  function apply() { Object.assign(f, { status: form.status.value, source: form.source.value, from: form.from.value, to: form.to.value, q: form.q.value, size: +form.size.value, page: 1 }); loadRows(); }
+  box.querySelector("#clear").onclick = () => { Object.assign(f, { status: "", source: "", from: "", to: "", q: "", page: 1 }); loadRows(); };
   box.querySelectorAll("[data-sort]").forEach(b => b.onclick = () => { const k = b.dataset.sort; f.dir = f.sort === k && f.dir === "desc" ? "asc" : "desc"; f.sort = k; f.page = 1; loadRows(); });
   box.querySelectorAll("[data-page]").forEach(b => b.onclick = () => { f.page = +b.dataset.page; loadRows(); });
 }

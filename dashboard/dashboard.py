@@ -160,6 +160,12 @@ def site_meta(s):
     return {k: s[k] for k in ("table", "name", "org", "url", "logo", "logo_bg", "check")}
 
 
+def rows_total(con, table):
+    """Rows the data explorer can list for a site (scheduled checks + finished manual tests)."""
+    rel, args = rows_relation(con, table)
+    return con.execute(f"SELECT COUNT(*) FROM {rel}", args).fetchone()[0]
+
+
 def api_overview():
     con = db()
     sites = []
@@ -178,7 +184,7 @@ def api_overview():
                 state=state_of(last) if last else "nodata",
                 day=uptime(con, t, 24), week=uptime(con, t, 24 * 7),
                 balls=balls(checks),
-                total=con.execute(f"SELECT COUNT(*) FROM {t}").fetchone()[0],
+                total=rows_total(con, t),
                 open_incident=inc[0] if inc and inc[0]["ongoing"] else None)
         sites.append(item)
     if con:
@@ -234,6 +240,29 @@ def api_site(table, q):
 SORTABLE = {"id", "checked_at", "status", "http_code", "response_ms", "check2_ok", "email_status"}
 
 
+_REL_COLS = ("{id}, {at} AS checked_at, url, {st} AS status, homepage_ok, http_code, http_reason, response_ms, "
+             "check2_type, check2_ok, check2_detail, check2_ms, error, {em} AS email_status, '{src}' AS source")
+
+
+def rows_relation(con, table, source=""):
+    """The rows the data explorer reads: scheduled checks and/or finished manual tests of one site,
+    in one shape. Manual tests stay out of uptime, the chart and outages; they are only listed here."""
+    parts, args = [], []
+    if source != "manual":
+        parts.append("SELECT " + _REL_COLS.format(id="id", at="checked_at", st="status", em="email_status",
+                                                   src="scheduled") + f" FROM {table}")
+    if source != "scheduled" and has_table(con, "manual_runs"):
+        parts.append("SELECT " + _REL_COLS.format(id="id", at="finished_at", st="result_status", em="NULL",
+                                                   src="manual") +
+                     " FROM manual_runs WHERE site = ? AND result_status IN ('ONLINE', 'OFFLINE')"
+                     " AND finished_at IS NOT NULL")
+        args.append(table)
+    if not parts:  # "manual" asked for but nothing is stored yet
+        parts.append("SELECT " + _REL_COLS.format(id="id", at="checked_at", st="status", em="email_status",
+                                                   src="scheduled") + f" FROM {table} WHERE 0")
+    return "(" + " UNION ALL ".join(parts) + ")", args
+
+
 def rows_query(table, q):
     where, args = [], []
     if q.get("status") in ("ONLINE", "OFFLINE"):
@@ -251,7 +280,13 @@ def rows_query(table, q):
     sql_where = ("WHERE " + " AND ".join(where)) if where else ""
     sort = q.get("sort") if q.get("sort") in SORTABLE else "id"
     direction = "ASC" if q.get("dir") == "asc" else "DESC"
-    return sql_where, args, f"ORDER BY {sort} {direction}"
+    # "#" has no meaning across scheduled and manual rows, so it sorts by time
+    order = f"ORDER BY checked_at {direction}, id {direction}" if sort == "id" else f"ORDER BY {sort} {direction}, checked_at DESC"
+    return sql_where, args, order
+
+
+def source_of(q):
+    return q.get("source") if q.get("source") in ("scheduled", "manual") else ""
 
 
 def api_rows(table, q):
@@ -260,13 +295,14 @@ def api_rows(table, q):
     con = db()
     if con is None or not has_table(con, table):
         return {"table": table, "total": 0, "rows": [], "page": 1, "size": 25, "columns": COLUMNS}
+    rel, rel_args = rows_relation(con, table, source_of(q))
     where, args, order = rows_query(table, q)
     size = min(max(int(q.get("size") or 25), 5), 200)
-    total = con.execute(f"SELECT COUNT(*) FROM {table} {where}", args).fetchone()[0]
+    total = con.execute(f"SELECT COUNT(*) FROM {rel} {where}", rel_args + args).fetchone()[0]
     pages = max(1, -(-total // size))
     page = min(max(int(q.get("page") or 1), 1), pages)
     rows = [dict(r) for r in con.execute(
-        f"SELECT * FROM {table} {where} {order} LIMIT ? OFFSET ?", args + [size, (page - 1) * size])]
+        f"SELECT * FROM {rel} {where} {order} LIMIT ? OFFSET ?", rel_args + args + [size, (page - 1) * size])]
     con.close()
     for r in rows:
         r["state"] = "down" if r["status"] != "ONLINE" else (
@@ -279,11 +315,13 @@ def rows_csv(table, q):
     con = db()
     buf = io.StringIO()
     w = csv.writer(buf)
-    w.writerow(COLUMNS)
+    cols = [c for c in COLUMNS] + ["source"]
+    w.writerow(cols)
     if con is not None and has_table(con, table):
+        rel, rel_args = rows_relation(con, table, source_of(q))
         where, args, order = rows_query(table, q)
-        for r in con.execute(f"SELECT * FROM {table} {where} {order}", args):
-            w.writerow([r[c] if c in r.keys() else "" for c in COLUMNS])
+        for r in con.execute(f"SELECT * FROM {rel} {where} {order}", rel_args + args):
+            w.writerow([r[c] if c in r.keys() else "" for c in cols])
         con.close()
     return buf.getvalue().encode("utf-8")
 
