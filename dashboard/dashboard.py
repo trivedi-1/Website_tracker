@@ -40,6 +40,7 @@ from http.cookies import SimpleCookie
 from urllib.parse import parse_qs, urlparse
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "cron" / "shared"))  # monitor_db.py
+import diagnose
 import manual_tests
 from sites import BY_TABLE, SITES
 
@@ -581,6 +582,11 @@ class Handler(BaseHTTPRequestHandler):
                 else:
                     return self.json({"error": "Unknown website"}, 400)
                 return self.json({"runs": [r for r, _ in res], "started": sum(1 for _, s in res if s)}, 202)
+            if parts == ["api", "diagnose"]:
+                # read-only live look at one fixed website; nothing is saved
+                if body.get("site") not in BY_TABLE:
+                    return self.json({"error": "Unknown website"}, 400)
+                return self.json(diagnose.run(BY_TABLE[body["site"]]))
             return self.json({"error": "Not found"}, 404)
         except ValueError as e:
             return self.json({"error": str(e)}, 400)
