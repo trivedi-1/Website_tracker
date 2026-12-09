@@ -90,6 +90,7 @@ Creates **no user account**: the dashboard service runs as whoever typed `sudo` 
 - Mirror UAT — https://uatsecondarysales.godfreyphillips.co.in/#/signin
 
 ## Changelog
+- 2026-12-09 — Pushed branch `automationweb-cron-deploy` (commit `7182d32`): whitelist `.gitignore` so it holds only cron, dashboard service, deploy, `.env.example`, README and 3 operations docs. `main` is unchanged and still has the full project.
 - 2026-12-09 — Pushed everything to GitHub (`9ff0d75`). `.gitignore` now excludes `brag-output/*.mp4` and the video build artifacts (node_modules, frames, profile, stills, wav).
 - 2026-12-09 — Deleted `brag-output-long/` (old 44.5 s video) at the user's request. Built and rendered a new 50 s cinematic video in `brag-output/` (ffmpeg `node_modules` moved there from the old folder). Video now has the new logo.
 - 2026-12-09 — Started the local dashboard (`python3 dashboard/dashboard.py`, http://localhost:8080) and re-read this file. No code changes.
