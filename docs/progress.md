@@ -10,13 +10,12 @@ ZEMBO by Triazine Software monitors **9 websites** and shows the results on a lo
 - **Built:** 9 monitor scripts, SQLite storage, HTML emails with logos, dashboard, systemd service + installer, README and `docs/MONITORING_DOCS.md`. Handover audit done 2026-12-05.
 - **Handover:** the whole project has been given to another person, who asked for the no-new-user change in `install.sh`.
 - **Not deployed:** `deploy/install.sh` has never been run on this machine and no cron schedule exists here; whether the other person has run it is not known.
-- **Not committed:** GitHub (https://github.com/trivedi-1/Website_tracker, `main`) holds only the first version from 2026-12-04. The dashboard and folder restructure exist only on this machine.
+- **GitHub:** https://github.com/trivedi-1/Website_tracker (`main`) is up to date as of 2026-12-09 (commit `9ff0d75`: dashboard, restructure, docs, video source). The rendered `brag.mp4` is git-ignored and only exists on this machine.
 - **Logo:** option C chosen and in the dashboard, sign-in page and tab icon (not yet in the video).
 - **Local dashboard:** http://localhost:8080, started by hand with `python3 dashboard/dashboard.py` (not a service on this machine). Last started 2026-12-09 and answering (redirects to sign-in); stops when this session or the machine ends.
 
 ## TODO
 - [ ] Send the new `deploy/install.sh` to the person doing the server install (they already have the project); also `dashboard/web/` if they should get the new logo and spacing.
-- [ ] Commit and push the current work (decide first whether `brag-output/` belongs in `.gitignore`).
 - [ ] Server: run `sudo ./deploy/install.sh`, add the 9 cron lines, put HTTPS in front of the dashboard.
 - [ ] One real email test from the server.
 - [ ] Decide email frequency: 9 emails per run (every 30 min is about 430 a day). Options: every run / only when offline / daily summary.
@@ -91,6 +90,7 @@ Creates **no user account**: the dashboard service runs as whoever typed `sudo` 
 - Mirror UAT — https://uatsecondarysales.godfreyphillips.co.in/#/signin
 
 ## Changelog
+- 2026-12-09 — Pushed everything to GitHub (`9ff0d75`). `.gitignore` now excludes `brag-output/*.mp4` and the video build artifacts (node_modules, frames, profile, stills, wav).
 - 2026-12-09 — Deleted `brag-output-long/` (old 44.5 s video) at the user's request. Built and rendered a new 50 s cinematic video in `brag-output/` (ffmpeg `node_modules` moved there from the old folder). Video now has the new logo.
 - 2026-12-09 — Started the local dashboard (`python3 dashboard/dashboard.py`, http://localhost:8080) and re-read this file. No code changes.
 - 2026-12-04 — progress.md rewritten to reflect the current state. Auto-update of this file enabled.
