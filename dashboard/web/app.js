@@ -150,7 +150,7 @@ function renderOverview(quiet) {
       ${logo(s)}
       <div class="site-cell"><b>${esc(s.name)}</b><span>${esc(s.url)}</span>${overviewCheck2(s)}<span class="chk2 man" data-man="${s.table}">${esc(manualLineText(s.table))}</span></div>
       <div class="st">${statusCell(s)}</div>
-      <div class="num"${s.day.uptime == null ? ' title="No scheduled checks in the last 24 h (manual tests are not counted)"' : ""}>${fmtPct(s.day.uptime)}<small>${s.day.uptime == null ? "" : "%"}</small></div>
+      <div class="num"${s.day.uptime == null ? ' title="No checks in the last 24 h"' : ""}>${fmtPct(s.day.uptime)}<small>${s.day.uptime == null ? "" : "%"}</small></div>
       <div class="num">${fmtMs(s.last && s.last.response_ms)}<small>${s.last && s.last.response_ms != null ? "ms" : ""}</small></div>
       ${s.balls.length ? ballsHTML(s.balls.slice(-20), 20) : `<span class="dim">Waiting for the first check</span>`}
       <span class="go">${icon("right")}</span>
@@ -161,13 +161,13 @@ function renderOverview(quiet) {
       <header class="page-head">
         <div><h1>${headline}</h1>
           <p class="lede">${withData.length ? `${up} of ${list.length} websites passing · last check ${latest ? `${hhmm(latest)} (${ago(latest)})` : "—"}` : `Run any *_monitor.py script and its results appear here.`}</p></div>
-        <button type="button" class="btn gold" id="testAll">Test all websites</button>
+        <div class="btn-row"><button type="button" class="btn gold" id="testAll">Test all websites</button>${down.slice(0, 3).map(x => `<button type="button" class="btn why-btn" data-why="${x.table}" aria-label="Find out why ${esc(x.name)} is down">${down.length > 1 ? `Why is ${esc(x.name)} down?` : "Find out why"}</button>`).join("")}</div>
       </header>
       <div id="manualBanner" aria-live="polite"></div>
       ${S.overview.db_exists ? "" : `<div class="notice"><b>monitor.db not found.</b> It's created automatically the first time a monitor script runs.</div>`}
       <section class="plates" aria-label="Summary">
         <div class="plate ${down.length ? "r-bad" : slow.length ? "r-warn" : withData.length ? "r-ok" : ""}" style="--i:0"><span>Online now</span><b>${up}<small>/ ${list.length}</small></b><em>${down.length + slow.length ? `${down.length + slow.length} ${down.length + slow.length === 1 ? "site needs" : "sites need"} attention` : "Nothing needs attention"}</em></div>
-        <div class="plate ${dayChecks ? riskUp(100 * dayUp / dayChecks) : ""}" style="--i:1"><span>Uptime, last 24 h</span><b>${dayChecks ? fmtPct(100 * dayUp / dayChecks) : "—"}<small>${dayChecks ? "%" : ""}</small></b><em>${dayChecks ? `${dayChecks.toLocaleString("en-IN")} scheduled ${dayChecks === 1 ? "check" : "checks"} across all sites` : "No scheduled checks yet · manual tests aren't counted"}</em></div>
+        <div class="plate ${dayChecks ? riskUp(100 * dayUp / dayChecks) : ""}" style="--i:1"><span>Uptime, last 24 h</span><b>${dayChecks ? fmtPct(100 * dayUp / dayChecks) : "—"}<small>${dayChecks ? "%" : ""}</small></b><em>${dayChecks ? `${dayChecks.toLocaleString("en-IN")} ${dayChecks === 1 ? "check" : "checks"} across all sites · scheduled and manual` : "No checks yet"}</em></div>
         <div class="plate ${riskMs(avg, S.overview.slow_ms)}" style="--i:2"><span>Average response</span><b>${fmtMs(avg)}<small>${avg != null ? "ms" : ""}</small></b><em>Mean of each site's 24 h average</em></div>
         <div class="plate ${down.length ? "alert r-bad" : "r-ok"}" style="--i:3"><span>Down right now</span><b>${down.length}</b><em>${down.length ? esc(down.map(s => s.name).join(", ")) : "No open outages"}</em></div>
       </section>
@@ -269,8 +269,8 @@ function check2Text(r) {
   }
   return msg;
 }
-/* "No scheduled checks yet" instead of a bare "0 checks"; "1 check" not "1 checks" */
-const checksText = n => !n ? "No scheduled checks yet" : `${n.toLocaleString("en-IN")} ${n === 1 ? "check" : "checks"}`;
+/* "No checks yet" instead of a bare "0 checks"; "1 check" not "1 checks" */
+const checksText = n => !n ? "No checks yet" : `${n.toLocaleString("en-IN")} ${n === 1 ? "check" : "checks"}`;
 
 async function renderSite(s, quiet) {
   const slide = document.getElementById("slide");
@@ -646,7 +646,7 @@ function manualPanelHTML(s) {
       ${cur.error ? `<p class="mt-err">${esc(cur.error)}</p>` : ""}</div>`;
   }
   const hist = runs.slice(1, 6).map(r => `<tr><td>${dayTime(r.requested_at)}</td><td>${runChip(r)}</td><td>${r.http_code ?? "—"}</td><td>${r.response_ms != null ? fmtMs(r.response_ms) + " ms" : "—"}</td><td class="dim">${esc(r.triggered_by || "")}</td></tr>`).join("");
-  return `<div class="panel-head"><div><h3>Manual test</h3><p>Runs the same two checks as the scheduled monitor, right now. The result updates the current status. Uptime figures count scheduled checks only. No email is sent.</p></div>
+  return `<div class="panel-head"><div><h3>Manual test</h3><p>Runs the same two checks as the scheduled monitor, right now. The result updates the current status and counts in the uptime and response figures. No email is sent.</p></div>
     <div class="btn-row"><button type="button" class="btn gold" id="runTest" ${busy ? "disabled" : ""}>${busy ? "Test in progress…" : "Run test now"}</button>${s.state === "down" ? diagButtonHTML(s.table) : ""}</div></div>
     ${S.manualError ? `<p class="mt-err" role="alert">${esc(S.manualError)}</p>` : ""}${body}
     ${hist ? `<div class="table-wrap mt-hist"><table><thead><tr><th>Earlier manual tests</th><th>Result</th><th>HTTP</th><th>Response</th><th>By</th></tr></thead><tbody>${hist}</tbody></table></div>` : ""}`;

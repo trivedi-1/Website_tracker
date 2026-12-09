@@ -101,9 +101,11 @@ def since(hours):
 
 
 def uptime(con, table, hours=None):
+    # scheduled checks and finished manual tests count together
+    rel, rel_args = rows_relation(con, table)
     where, args = ("WHERE checked_at >= ?", (since(hours),)) if hours else ("", ())
     r = con.execute(f"SELECT COUNT(*) n, SUM(status='ONLINE') up, AVG(response_ms) avg "
-                    f"FROM {table} {where}", args).fetchone()
+                    f"FROM {rel} {where}", rel_args + list(args)).fetchone()
     n = r["n"] or 0
     return {"checks": n, "uptime": round(100.0 * (r["up"] or 0) / n, 2) if n else None,
             "avg_ms": round(r["avg"]) if r["avg"] is not None else None}
@@ -214,8 +216,9 @@ def api_site(table, q):
         out.update(last=None, state="nodata", kpi={}, series=[], incidents=[], recent=[], balls=[])
         return out
     where, args = ("WHERE checked_at >= ?", (since(hours),)) if hours else ("", ())
-    rows = con.execute(f"SELECT checked_at, status, response_ms FROM {table} {where} ORDER BY id",
-                       args).fetchall()
+    rel, rel_args = rows_relation(con, table)  # chart and averages include manual tests too
+    rows = con.execute(f"SELECT checked_at, status, response_ms FROM {rel} {where} "
+                       f"ORDER BY checked_at, id", rel_args + list(args)).fetchall()
     ms = sorted(r["response_ms"] for r in rows if r["response_ms"] is not None)
     step = max(1, len(rows) // 400)  # keep the chart light
     series = [{"t": r["checked_at"], "ms": r["response_ms"], "s": state_of(r)}

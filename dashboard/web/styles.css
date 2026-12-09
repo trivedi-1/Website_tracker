@@ -1247,3 +1247,5 @@ html[data-theme="dark"] main input::placeholder{color:#a3b3ca}
 .dg-foot{margin:14px 0 0;color:var(--muted);font-size:12.5px}
 .sr-only{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}
 .dg-hint{margin:10px 0 0;padding:10px 14px;border-left:3px solid var(--down);background:color-mix(in srgb,var(--down) 6%,transparent);border-radius:0 8px 8px 0;font-size:14px}
+.page-head .btn.why-btn{background:transparent;color:#ffd0d0;border-color:color-mix(in srgb,var(--down) 70%,transparent)}
+.page-head .btn.why-btn:hover{background:color-mix(in srgb,var(--down) 22%,transparent);color:#fff;border-color:var(--down)}
