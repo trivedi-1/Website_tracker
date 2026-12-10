@@ -87,7 +87,15 @@ function route() {
   if (which === "data") return showData(arg);
   return showOverview();
 }
-window.addEventListener("hashchange", () => { route(); main.focus({ preventScroll: true }); window.scrollTo({ top: 0 }); });
+/* picking another website inside the data explorer keeps the scroll position (and the list in view) */
+const dataHash = h => /^#\/data\/\w+$/.test(h);
+S.lastHash = location.hash;
+window.addEventListener("hashchange", () => {
+  const stay = dataHash(S.lastHash) && dataHash(location.hash);
+  S.lastHash = location.hash;
+  route(); main.focus({ preventScroll: true });
+  if (!stay) window.scrollTo({ top: 0 });
+});
 document.getElementById("refresh").addEventListener("click", () => route());
 
 /* dropdown under "Site pages" in the side menu */
@@ -523,7 +531,7 @@ route();
 /* ---------- light / dark switch (remembered in this browser) ---------- */
 (function () {
   const btn = document.getElementById("themeToggle"), root = document.documentElement;
-  const sync = () => { const l = root.dataset.theme === "light"; btn.setAttribute("aria-pressed", l); btn.setAttribute("aria-label", `Switch to ${l ? "dark" : "light"} theme`); };
+  const sync = () => { const l = root.dataset.theme === "light"; btn.setAttribute("aria-pressed", l); btn.setAttribute("aria-checked", !l); btn.setAttribute("aria-label", `Switch to ${l ? "dark" : "light"} theme`); };
   btn.onclick = () => { root.dataset.theme = root.dataset.theme === "light" ? "dark" : "light"; localStorage.setItem("theme", root.dataset.theme); sync(); };
   sync();
 })();

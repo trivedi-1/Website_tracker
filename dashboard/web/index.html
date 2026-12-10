@@ -8,7 +8,7 @@
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 128 128'%3E%3Crect width='128' height='128' rx='28' fill='%23052A52'/%3E%3Cg transform='translate(16 16)'%3E%3Cpath fill='white' fill-rule='evenodd' d='M48 0a48 48 0 1 0 .01 0ZM48 19a29 29 0 1 1-.01 0Z'/%3E%3Ccircle cx='48' cy='48' r='14' fill='%238CC440'/%3E%3C/g%3E%3C/svg%3E">
 <link rel="preload" href="fonts/poppins-600-latin.woff2" as="font" type="font/woff2" crossorigin>
 <script>document.documentElement.dataset.theme=localStorage.getItem("theme")||"light";if(localStorage.getItem("rail")==="closed")document.documentElement.classList.add("rail-closed")</script>
-<link rel="stylesheet" href="styles.css?v=zembo111">
+<link rel="stylesheet" href="styles.css?v=zembo112">
 </head>
 <body>
 <svg width="0" height="0" style="position:absolute" aria-hidden="true">
@@ -27,10 +27,10 @@
 
 <div class="app">
   <nav class="rail" id="rail" aria-label="Main">
-        <div class="brand">
+        <a class="brand" href="#/" aria-label="ZEMBO, go to the home page" title="Home">
       <svg class="zword" viewBox="0 0 448 96" role="img" aria-label="ZEMBO"><g fill="currentColor"><path d="M0 0H68V18L23 78H68V96H0V78L45 18H0Z"/><path transform="translate(84)" d="M0 0H60V18H19V39H54V57H19V78H60V96H0Z"/><path transform="translate(160)" d="M0 96V0H21L45 40L69 0H90V96H72V32L51 66H39L18 32V96Z"/><path transform="translate(266)" fill-rule="evenodd" d="M0 0H42C57 0 66 9 66 24C66 35 61 42 54 45C64 48 70 57 70 70C70 86 59 96 43 96H0ZM19 18V38H39C45 38 48 34 48 28S45 18 39 18ZM19 56V78H42C48 78 51 74 51 67S48 56 42 56Z"/></g><g transform="translate(352)"><path fill="currentColor" fill-rule="evenodd" d="M48 0a48 48 0 1 0 .01 0ZM48 19a29 29 0 1 1-.01 0Z"/><circle cx="48" cy="48" r="14" fill="#8CC440"/></g></svg>
       <small>by <span class="tz-b">Triazine</span> <span class="tz-g">Software</span></small>
-    </div>
+    </a>
     <a class="nav" href="#/" data-nav="overview"><svg class="i"><use href="#i-board"/></svg>Overview</a>
     <div class="nav-sub" id="navSub">
       <a class="nav" href="#/site" data-nav="site"><svg class="i"><use href="#i-slides"/></svg>Site pages</a>
@@ -45,10 +45,10 @@
       <button type="button" id="signout"><svg class="i" viewBox="0 0 24 24"><path d="M15 4h3a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2h-3M10 8l-4 4 4 4M6 12h10"/></svg>Sign out</button>
     </div>
   </nav>
-  <button type="button" class="theme-toggle corner" id="themeToggle" aria-pressed="false"><span class="tt-opt" data-t="dark" title="Dark theme"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20.5 14.2A8.5 8.5 0 0 1 9.8 3.5a8.5 8.5 0 1 0 10.7 10.7Z"/></svg></span><span class="tt-opt" data-t="light" title="Light theme"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4.2"/><path d="M12 2.5v2.6M12 18.9v2.6M2.5 12h2.6M18.9 12h2.6M5.3 5.3l1.8 1.8M16.9 16.9l1.8 1.8M18.7 5.3l-1.8 1.8M7.1 16.9l-1.8 1.8"/></svg></span></button>
+  <button type="button" class="theme-toggle corner" id="themeToggle" role="switch" aria-checked="false" aria-pressed="false"><span class="tt-opt" data-t="dark" title="Dark theme"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20.5 14.2A8.5 8.5 0 0 1 9.8 3.5a8.5 8.5 0 1 0 10.7 10.7Z"/></svg></span><span class="tt-opt" data-t="light" title="Light theme"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4.2"/><path d="M12 2.5v2.6M12 18.9v2.6M2.5 12h2.6M18.9 12h2.6M5.3 5.3l1.8 1.8M16.9 16.9l1.8 1.8M18.7 5.3l-1.8 1.8M7.1 16.9l-1.8 1.8"/></svg></span></button>
   <button type="button" class="rail-toggle" id="railToggle" aria-controls="rail" aria-expanded="true" aria-label="Close side menu"><svg class="i" viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7"/></svg></button>
   <main id="main" tabindex="-1" aria-live="polite"></main>
 </div>
-<script src="app.js?v=zembo111"></script>
+<script src="app.js?v=zembo112"></script>
 </body>
 </html>

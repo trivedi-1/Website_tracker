@@ -1249,3 +1249,26 @@ html[data-theme="dark"] main input::placeholder{color:#a3b3ca}
 .dg-hint{margin:10px 0 0;padding:10px 14px;border-left:3px solid var(--down);background:color-mix(in srgb,var(--down) 6%,transparent);border-radius:0 8px 8px 0;font-size:14px}
 .page-head .btn.why-btn{background:transparent;color:#ffd0d0;border-color:color-mix(in srgb,var(--down) 70%,transparent)}
 .page-head .btn.why-btn:hover{background:color-mix(in srgb,var(--down) 22%,transparent);color:#fff;border-color:var(--down)}
+
+/* ---------- logo is a link to the home page ---------- */
+a.brand{color:inherit;text-decoration:none;cursor:pointer;border-radius:10px}
+a.brand:focus-visible{outline:2px solid var(--tz-blue);outline-offset:4px}
+
+/* ---------- theme switch: iOS-style toggle (moon left, sun right; knob slides) ---------- */
+button.theme-toggle.corner#themeToggle{position:fixed;display:block;width:64px;height:34px;padding:0;border:0;border-radius:999px;
+  background:#d8dee9;box-shadow:inset 0 0 0 1px rgba(0,0,0,.06);cursor:pointer;-webkit-tap-highlight-color:transparent;
+  transition:background .28s ease}
+button.theme-toggle.corner#themeToggle::after{content:"";position:absolute;top:3px;left:3px;width:28px;height:28px;border-radius:50%;background:#fff;
+  box-shadow:0 2px 5px rgba(0,0,0,.28),0 0 0 .5px rgba(0,0,0,.08);transition:transform .28s cubic-bezier(.3,.9,.3,1.1);z-index:2}
+button.theme-toggle.corner#themeToggle:active::after{width:34px}
+[data-theme="dark"] button.theme-toggle.corner#themeToggle{background:#34c759;background:#2f7de1}
+[data-theme="dark"] button.theme-toggle.corner#themeToggle::after{transform:translateX(30px)}
+[data-theme="dark"] button.theme-toggle.corner#themeToggle:active::after{transform:translateX(24px)}
+button.theme-toggle.corner#themeToggle .tt-opt{position:absolute;top:0;bottom:0;width:32px;display:grid;place-items:center;padding:0;border-radius:0;background:none!important;
+  color:#fff!important;pointer-events:none;transition:opacity .2s}
+button.theme-toggle.corner#themeToggle .tt-opt[data-t="dark"]{left:0}
+button.theme-toggle.corner#themeToggle .tt-opt[data-t="light"]{right:0;color:#6b7686!important}
+button.theme-toggle.corner#themeToggle .tt-opt svg{width:16px;height:16px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
+[data-theme="dark"] button.theme-toggle.corner#themeToggle .tt-opt[data-t="light"]{opacity:0}
+[data-theme="light"] button.theme-toggle.corner#themeToggle .tt-opt[data-t="dark"]{opacity:0}
+button.theme-toggle.corner#themeToggle:focus-visible{outline:2px solid var(--tz-blue);outline-offset:3px}
