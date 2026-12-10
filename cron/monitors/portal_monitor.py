@@ -168,10 +168,10 @@ def _login_attempt(url, email, expect_text, timeout):
     try:
         try:
             with urllib.request.urlopen(req, timeout=timeout) as resp:
-                r["http_code"], r["raw"] = resp.status, resp.read().decode("utf-8", "replace")
+                r["http_code"], r["raw"] = resp.status, resp.read(1_000_000).decode("utf-8", "replace")
         except urllib.error.HTTPError as e:
             # The API answers 400 with a JSON body for an unregistered email.
-            r["http_code"], r["raw"] = e.code, e.read().decode("utf-8", "replace")
+            r["http_code"], r["raw"] = e.code, e.read(1_000_000).decode("utf-8", "replace")
         try:
             data = json.loads(r["raw"])
             r["status_flag"] = data.get("status")

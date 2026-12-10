@@ -125,7 +125,10 @@ class Runner:
         return run
 
     def list(self, site=None, limit=15):
-        limit = max(1, min(int(limit), 100))
+        try:
+            limit = max(1, min(int(limit), 100))
+        except (TypeError, ValueError):
+            limit = 15
         with self._db() as con:
             if site:
                 rows = con.execute("SELECT * FROM manual_runs WHERE site=? ORDER BY id DESC LIMIT ?",
@@ -174,7 +177,7 @@ class Runner:
     def _execute(self, run_id, site, script):
         with self.slots:  # at most MAX_PARALLEL tests at the same time; the rest stay "queued"
             self._update(run_id, status="running", step="starting", started_at=now())
-            tail, killed, proc = deque(maxlen=8), threading.Event(), None
+            tail, killed, proc, timer = deque(maxlen=8), threading.Event(), None, None
             try:
                 env = dict(os.environ, PYTHONUNBUFFERED="1", MONITOR_DB=str(self.db_path),
                            **{monitor_db.MANUAL_ENV: str(run_id)})
@@ -201,10 +204,17 @@ class Runner:
                         step = new
                         self._update(run_id, step=step)
                 code = proc.wait()
-                timer.cancel()
-            except Exception as e:  # could not even start the script
+            except Exception as e:  # could not even start the script, or lost track of it
+                if proc is not None and proc.poll() is None:   # do not leave it running unwatched
+                    try:
+                        os.killpg(proc.pid, signal.SIGKILL)
+                    except OSError:
+                        pass
                 self._finish(run_id, None, f"Could not start the test: {e}", list(tail))
                 return
+            finally:
+                if timer is not None:    # never fire later on a process that has already ended
+                    timer.cancel()
             self._finish(run_id, code, "Timed out after %d s and was stopped." % self.timeout
                          if killed.is_set() else None, list(tail))
 

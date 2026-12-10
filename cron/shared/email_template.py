@@ -30,13 +30,19 @@ def _esc(v):
 
 def render(*, site_name, online, checks, checked_at, link=None,
            http_code=None, logo_bg="#ffffff", org="Automated monitoring",
-           logo_src=f"cid:{LOGO_CID}"):
-    """checks: list of (title, description, passed, [(label, value), ...])."""
+           logo_src=f"cid:{LOGO_CID}", intro=None, headline=None, sub=None):
+    """checks: list of (title, description, passed, [(label, value), ...]).
+    intro / headline / sub are optional overrides used by the dashboard's Mail draft page;
+    left as None the email is exactly what the monitor scripts have always sent."""
     accent, accent_bg, accent_soft = (GREEN, GREEN_BG, GREEN_SOFT) if online else (RED, RED_BG, RED_SOFT)
-    headline = "All systems operational" if online else "Website is down"
-    sub = (f"{site_name} is up and every health check passed."
+    headline_default = "All systems operational" if online else "Website is down"
+    sub_default = (f"{site_name} is up and every health check passed."
            if online else
            f"{site_name} failed one or more health checks. Users may be unable to reach it. Please investigate.")
+    headline = headline or headline_default
+    sub = sub or sub_default
+    intro_row = (f'<tr><td style="padding:0 28px 18px;font-family:{FONT};font-size:14px;color:#334155;'
+                 f'line-height:1.55;">{_esc(intro).replace(chr(10), "<br>")}</td></tr>\n    ') if intro else ""
     icon = "&#10003;" if online else "&#10005;"
     passed = sum(1 for c in checks if c[2])
 
@@ -117,7 +123,7 @@ def render(*, site_name, online, checks, checked_at, link=None,
       {f'<div style="font-size:13px;margin-top:4px;"><a href="{_esc(link)}" style="color:#2563eb;text-decoration:none;">{_esc(link)}</a></div>' if link else ''}
     </td></tr>
 
-    <!-- hero status -->
+    {intro_row}<!-- hero status -->
     <tr><td style="padding:6px 28px 22px;">
       <table width="100%" cellpadding="0" cellspacing="0" role="presentation"
              style="background:{accent_bg};border:1px solid {accent_soft};border-radius:12px;">

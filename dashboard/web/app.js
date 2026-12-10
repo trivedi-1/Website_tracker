@@ -8,7 +8,17 @@ const S = { overview: null, siteIndex: 0, range: "7d", data: { table: null, stat
 /* ---------- helpers ---------- */
 const esc = v => String(v ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 const icon = (id, cls = "i") => `<svg class="${cls}" aria-hidden="true"><use href="#i-${id}"/></svg>`;
-const parseT = t => { const [d, h] = String(t).split(" "); const [y, m, dd] = d.split("-").map(Number); const [hh, mi, ss] = (h || "0:0:0").split(":").map(Number); return new Date(y, m - 1, dd, hh, mi, ss); };
+/* The database stores the SERVER's local clock as plain text ("2026-12-10 17:51:38"). TZ_MIN is the server's UTC
+   offset in minutes (sent by the server in X-Server-UTC-Offset), so a time is read correctly even when the server
+   (often UTC) and the person's browser (IST) are in different time zones. Until it is known, use the browser's. */
+let TZ_MIN = null;
+const parseT = t => {
+  const [d, h] = String(t).split(" "); const [y, m, dd] = d.split("-").map(Number); const [hh, mi, ss] = (h || "0:0:0").split(":").map(Number);
+  return TZ_MIN == null ? new Date(y, m - 1, dd, hh, mi, ss) : new Date(Date.UTC(y, m - 1, dd, hh, mi, ss || 0) - TZ_MIN * 60000);
+};
+const utcLabel = min => `UTC${min < 0 ? "−" : "+"}${String(Math.floor(Math.abs(min) / 60)).padStart(2, "0")}:${String(Math.abs(min) % 60).padStart(2, "0")}`;
+/* Raw database times are shown as stored; when the server's clock differs from this browser's, say so. */
+const tzNote = () => TZ_MIN == null || TZ_MIN === -new Date().getTimezoneOffset() ? "" : ` · times are server time (${utcLabel(TZ_MIN)})`;
 const fmtMs = ms => ms == null ? "—" : ms.toLocaleString("en-IN");
 const fmtPct = p => p == null ? "—" : (p >= 99.995 ? "100" : p.toFixed(2));
 const hhmm = t => t ? parseT(t).toLocaleTimeString("en-IN", { hour: "2-digit", minute: "2-digit", hour12: false }) : "—";
@@ -59,6 +69,8 @@ function skipWhenHidden() { if (document.hidden) { S.stale = true; return true; 
 document.addEventListener("visibilitychange", () => { if (!document.hidden && S.stale) { S.stale = false; route(); } });
 async function api(path) {
   const r = await fetch(new URL(path, location.origin), { headers: { Accept: "application/json" } });
+  const off = r.headers.get("X-Server-UTC-Offset");
+  if (off !== null && /^-?\d+$/.test(off)) TZ_MIN = Number(off);
   if (r.status === 401) { location.replace("/login"); throw new Error("Signed out"); }
   if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error || `Server answered ${r.status}`);
   return r.json();
@@ -78,11 +90,16 @@ const sites = () => (S.overview ? S.overview.sites : []);
 function route() {
   const [, page, arg] = location.hash.replace(/^#/, "").split("/");
   document.querySelectorAll("[data-nav]").forEach(a => a.removeAttribute("aria-current"));
-  const which = page === "site" ? "site" : page === "data" ? "data" : "overview";
+  const which = page === "site" || page === "mail" ? "site" : page === "data" ? "data"
+    : page === "random" ? "random" : page === "scheduled" ? "scheduled" : page === "admin" ? "admin" : "overview";
+  S.autoRefresh = null;
   document.querySelector(`[data-nav="${which}"]`).setAttribute("aria-current", "page");
   if (which === "site" && S.lastPage !== "site") openSubnav(true);
   S.lastPage = which;
   clearInterval(S.timer);
+  if (page === "mail") return showMail(arg);
+  if (which === "random" || which === "scheduled") return showAuto(which);
+  if (which === "admin") return showAdminEmail();
   if (which === "site") return showSite(arg);
   if (which === "data") return showData(arg);
   return showOverview();
@@ -96,13 +113,17 @@ window.addEventListener("hashchange", () => {
   route(); main.focus({ preventScroll: true });
   if (!stay) window.scrollTo({ top: 0 });
 });
-document.getElementById("refresh").addEventListener("click", () => route());
+document.getElementById("refresh").addEventListener("click", () => {
+  if (location.hash.startsWith("#/mail/") && S.mailHist) S.mailHist();  /* keep an unsent draft */
+  else if (S.autoRefresh && AUTO_PAGES.includes(location.hash.split("/")[1])) S.autoRefresh();  /* keep unsaved settings */
+  else route();
+});
 
 /* dropdown under "Site pages" in the side menu */
 function renderRailSites() {
   const ul = document.getElementById("subnav");
   if (!ul || !S.overview) return;
-  const cur = (location.hash.match(/^#\/site\/(\w+)/) || [])[1] || "";
+  const cur = (location.hash.match(/^#\/(?:site|mail)\/(\w+)/) || [])[1] || "";
   ul.innerHTML = sites().map(x => `<li><a href="#/site/${x.table}" title="${esc(x.name)}: ${STATE_LABEL[effState(x)]}" ${x.table === cur ? 'aria-current="true"' : ""}><span class="dd-dot ${effState(x)}"></span><span class="dd-name">${esc(x.name)}</span><span class="dd-state ${effState(x)}">${STATE_LABEL[effState(x)]}</span></a></li>`).join("");
 }
 (function () {
@@ -313,6 +334,7 @@ async function renderSite(s, quiet) {
         <p class="lede" style="font-size:14px;max-width:70ch">${checkText}</p>
       </div>
       <div class="hero-side">${siteSwitch()}${chip(effState(s), "xl")}
+        ${S.overview?.features?.mail_draft ? `<a class="btn" href="#/mail/${s.table}" title="Write, preview and send a status email for ${esc(s.name)}">${icon("mail")}Draft mail</a>` : ""}
         <small>${last ? `Last check ${dayTime(last.checked_at)} (${ago(last.checked_at)}) · ${last.source}` : "No checks recorded yet"}</small>
         <small class="heroMan" id="heroMan"></small>
         ${last && last.error ? `<small class="lasterr" style="max-width:34ch">${esc(last.error)}</small>` : ""}</div>
@@ -489,7 +511,7 @@ async function loadRows() {
   const csv = `/api/rows/${f.table}.csv?${new URLSearchParams({ status: f.status, source: f.source, from: f.from, to: f.to, q: f.q, sort: f.sort, dir: f.dir })}`;
   box.innerHTML = `
     <div class="panel-head">
-      <div style="display:flex;gap:14px;align-items:center">${logo(s)}<div><h3>${esc(s.name)}</h3><p>${d.total.toLocaleString("en-IN")} matching ${d.total === 1 ? "row" : "rows"} · table <code>${esc(f.table)}</code></p></div></div>
+      <div style="display:flex;gap:14px;align-items:center">${logo(s)}<div><h3>${esc(s.name)}</h3><p>${d.total.toLocaleString("en-IN")} matching ${d.total === 1 ? "row" : "rows"} · table <code>${esc(f.table)}</code>${tzNote()}</p></div></div>
       <a class="btn gold" href="${csv}">${icon("down")}Download CSV</a>
     </div>
     <form class="toolbar" id="filters">
@@ -531,7 +553,7 @@ route();
 /* ---------- light / dark switch (remembered in this browser) ---------- */
 (function () {
   const btn = document.getElementById("themeToggle"), root = document.documentElement;
-  const sync = () => { const l = root.dataset.theme === "light"; btn.setAttribute("aria-pressed", l); btn.setAttribute("aria-checked", !l); btn.setAttribute("aria-label", `Switch to ${l ? "dark" : "light"} theme`); };
+  const sync = () => { const l = root.dataset.theme === "light"; btn.setAttribute("aria-checked", !l); btn.setAttribute("aria-label", `Switch to ${l ? "dark" : "light"} theme`); };
   btn.onclick = () => { root.dataset.theme = root.dataset.theme === "light" ? "dark" : "light"; localStorage.setItem("theme", root.dataset.theme); sync(); };
   sync();
 })();
@@ -780,6 +802,8 @@ function scheduleRefresh() {
     const page = location.hash.split("/")[1];
     try {
       if (page === "site") { const s = sites()[S.siteIndex]; if (s) renderSite(s, true); }
+      else if (page === "mail") { await loadOverview(); S.mailHist?.(); }  /* never redraw over a draft being edited */
+      else if (AUTO_PAGES.includes(page)) autoSoon();
       else if (page !== "data") { await loadOverview(); renderOverview(true); }
     } catch (e) { /* the 60 s refresh will try again */ }
   }, 1500);
@@ -795,6 +819,7 @@ function connectLive() {
   es.addEventListener("hello", () => { S.liveOk = true; syncRuns(document.getElementById("manual") ? sites()[S.siteIndex]?.table : null); });
   es.addEventListener("run", e => onRun(JSON.parse(e.data).run));
   es.addEventListener("checks", scheduleRefresh);
+  es.addEventListener("auto", () => { autoSoon(); if (!AUTO_PAGES.includes(location.hash.split("/")[1])) scheduleRefresh(); });
   es.onerror = () => { S.liveOk = false; }; // the browser reconnects by itself
 }
 /* every second: tick the timers, and if the live stream is down keep polling while a test runs */
@@ -855,3 +880,430 @@ document.getElementById("signout")?.addEventListener("click", async () => {
   window.addEventListener("scroll", hide, { passive: true });
   window.addEventListener("hashchange", hide);
 })();
+
+
+/* ---------- mail draft page: #/mail/<table> ---------- */
+async function postJSON(url, body) {
+  const r = await fetch(url, { method: "POST", headers: { "Content-Type": "application/json", "X-Zembo": "1" }, body: JSON.stringify(body) });
+  if (r.status === 401) { location.replace("/login"); throw new Error("Signed out"); }
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(j.error || `Server answered ${r.status}`);
+  return j;
+}
+async function showMail(table) {
+  try { if (!S.overview) await loadOverview(); } catch (e) { setLive(false, "Press Refresh to retry"); main.innerHTML = errorBox(e); return; }
+  const s = sites().find(x => x.table === table);
+  if (!s) { location.hash = "#/site"; return; }
+  if (!S.overview?.features?.mail_draft) { location.replace(`#/site/${s.table}`); return; }  /* Mail draft is switched off */
+  S.siteIndex = Math.max(0, sites().indexOf(s));
+  renderRailSites();
+  main.innerHTML = `<header class="page-head"><div><h1>Mail draft</h1><p class="lede">${esc(s.name)} · <a href="#/site/${s.table}">Back to its page</a></p></div></header><div class="skel" style="height:420px"></div>`;
+  let d;
+  try { d = await api(`/api/mail/${s.table}`); } catch (e) { main.innerHTML += errorBox(e); return; }
+  if (location.hash !== `#/mail/${s.table}`) return;  /* the user already moved on */
+  setLive(true, "Mail draft");
+  if (!d.draft) {
+    main.innerHTML = `<header class="page-head"><div><h1>Mail draft</h1><p class="lede">${esc(s.name)} · <a href="#/site/${s.table}">Back to its page</a></p></div></header>
+      <div class="empty" role="status">${icon("clock")}<b>No check recorded yet</b><span>The mail is built from the website's latest check. Run a test on <a href="#/site/${s.table}">its page</a> first.</span></div>`;
+    return;
+  }
+  const dr = d.draft;
+  const st = { recipients: d.recipients.slice(), saved: d.recipients.slice(), confirm: 0, busy: false };
+  const same = (a, b) => a.length === b.length && a.every((x, i) => x === b[i]);
+  main.innerHTML = `
+    <header class="page-head"><div><h1>Mail draft</h1>
+      <p class="lede">${esc(s.name)} · built from the latest ${esc(dr.source)} check (${dayTime(dr.checked_at)}, ${dr.online ? "online" : "offline"}) · <a href="#/site/${s.table}">Back to its page</a></p></div></header>
+    ${d.smtp_ready ? "" : `<div class="notice"><b>Mail is not set up on this server.</b> SMTP_USER and SMTP_PASSWORD are missing in .env, so Send will fail. You can still edit and preview.</div>`}
+    <div class="mail-grid">
+      <section class="panel mail-form" aria-label="Edit the mail">
+        <div class="panel-head"><div><h3>Message</h3><p>Change anything below; the preview updates as you type.</p></div></div>
+        <div class="field"><label for="mRcpt">To</label>
+          <div class="chips" id="mChips"></div>
+          <input id="mRcpt" type="email" inputmode="email" autocomplete="off" placeholder="Type an address, press Enter">
+          <div class="mail-hint" id="mRcptHint"></div>
+          <div class="btn-row">
+            <button type="button" class="btn" id="mSaveRcpt">Save for this site</button>
+            ${d.default_recipients.length ? `<button type="button" class="btn" id="mUseDefault" title="${esc(d.default_recipients.join(", "))}">Add usual alert list (${d.default_recipients.length})</button>` : ""}
+          </div></div>
+        <div class="field"><label for="mSubject">Subject</label><input id="mSubject" maxlength="200" value="${esc(dr.subject)}"></div>
+        <div class="field"><label for="mIntro">Message to the reader <span class="dim">(optional, shown at the top)</span></label><textarea id="mIntro" rows="4" maxlength="2000" placeholder="e.g. Hello team, a short note before the status…"></textarea></div>
+        <div class="field"><label for="mHead">Headline</label><input id="mHead" maxlength="500" value="${esc(dr.headline)}"></div>
+        <div class="field"><label for="mSub">Summary</label><textarea id="mSub" rows="3" maxlength="500">${esc(dr.sub)}</textarea></div>
+        <div class="mail-msg" id="mMsg" role="status" aria-live="polite"></div>
+        <div class="btn-row"><button type="button" class="btn gold" id="mSend">${icon("mail")}Send mail</button>
+          <button type="button" class="btn" id="mReset">Reset to latest check</button></div>
+      </section>
+      <section class="panel mail-preview" aria-label="Preview">
+        <div class="panel-head"><div><h3>Preview</h3><p>Exactly what the reader will see.</p></div></div>
+        <iframe id="mFrame" title="Mail preview" sandbox="allow-same-origin"></iframe>
+      </section>
+    </div>
+    <section class="panel" style="margin-top:20px" aria-label="Sent mails">
+      <div class="panel-head"><div><h3>Sent from the dashboard</h3><p>Mails sent by hand for ${esc(s.name)}. They are not part of uptime.</p></div></div>
+      <div id="mHist"></div>
+    </section>`;
+  const $ = id => document.getElementById(id);
+  const msg = (t, bad) => { const m = $("mMsg"); if (!m) return; m.textContent = t || ""; m.className = "mail-msg" + (t ? (bad ? " bad" : " ok") : ""); };
+  const fields = () => ({ site: s.table, subject: $("mSubject").value, intro: $("mIntro").value, headline: $("mHead").value, sub: $("mSub").value });
+  const mailValid = a => /^[^\s@]+@[^\s@]+\.[A-Za-z]{2,}$/.test(a);
+  const drawChips = () => {
+    $("mChips").innerHTML = st.recipients.length ? st.recipients.map((a, i) => `<span class="chip-r">${esc(a)}<button type="button" data-rm="${i}" aria-label="Remove ${esc(a)}">×</button></span>`).join("") : `<span class="dim">No recipients yet</span>`;
+    $("mRcptHint").classList.remove("bad"); $("mRcpt").removeAttribute("aria-invalid");
+    $("mRcptHint").textContent = same(st.recipients, st.saved) ? (st.saved.length ? "Saved list for this website." : "") : "Not saved yet: Send uses this list as shown.";
+    $("mSaveRcpt").disabled = same(st.recipients, st.saved);
+  };
+  const addRcpt = raw => {
+    let bad = "";
+    for (const a of raw.split(/[\s,;]+/).map(x => x.trim().toLowerCase()).filter(Boolean)) {
+      if (!mailValid(a)) { bad = a; continue; }
+      if (!st.recipients.includes(a)) st.recipients.push(a);
+    }
+    msg("");
+    drawChips(); st.confirm = 0; resetSend();
+    const h = $("mRcptHint"), inp = $("mRcpt");  /* the error sits right under the box it belongs to */
+    h.classList.toggle("bad", !!bad); inp.toggleAttribute("aria-invalid", !!bad);
+    if (bad) h.textContent = `“${bad}” is not a valid email address.`;
+    return !bad;
+  };
+  const resetSend = () => { clearTimeout(st.ct); st.confirm = 0; const b = $("mSend"); if (b) { b.disabled = st.busy; b.innerHTML = `${icon("mail")}${st.busy ? "Sending…" : "Send mail"}`; } };
+  let pt;
+  const preview = async () => {
+    try {
+      const j = await postJSON("/api/mail/preview", fields());
+      const f = $("mFrame"); if (!f) return; f.srcdoc = j.html;
+      f.onload = () => { try { f.style.height = Math.max(520, f.contentDocument.documentElement.scrollHeight + 4) + "px"; } catch (_) {} };
+      if ($("mMsg").classList.contains("bad") && !st.busy) msg("");
+    } catch (e) { if ($("mMsg")) msg(e.message, true); }
+  };
+  const later = () => { clearTimeout(pt); pt = setTimeout(preview, 350); };
+  ["mSubject", "mIntro", "mHead", "mSub"].forEach(id => $(id).addEventListener("input", later));
+  $("mRcpt").addEventListener("keydown", e => { if (["Enter", ",", ";", " "].includes(e.key) && $("mRcpt").value.trim()) { e.preventDefault(); if (addRcpt($("mRcpt").value)) $("mRcpt").value = ""; } });
+  $("mRcpt").addEventListener("blur", () => { if ($("mRcpt").value.trim() && addRcpt($("mRcpt").value)) $("mRcpt").value = ""; });
+  $("mChips").addEventListener("click", e => { const b = e.target.closest("[data-rm]"); if (b) { st.recipients.splice(+b.dataset.rm, 1); drawChips(); resetSend(); } });
+  $("mUseDefault")?.addEventListener("click", () => addRcpt(d.default_recipients.join(" ")));
+  $("mSaveRcpt").addEventListener("click", async () => {
+    try { const j = await postJSON("/api/mail/recipients", { site: s.table, recipients: st.recipients }); st.recipients = j.recipients; st.saved = j.recipients.slice(); drawChips(); msg("Recipients saved for this website.", false); }
+    catch (e) { msg(e.message, true); }
+  });
+  $("mReset").addEventListener("click", () => { $("mSubject").value = dr.subject; $("mIntro").value = ""; $("mHead").value = dr.headline; $("mSub").value = dr.sub; msg(""); preview(); });
+  $("mSend").addEventListener("click", async () => {
+    if ($("mRcpt").value.trim() && !addRcpt($("mRcpt").value)) return; else $("mRcpt").value = "";
+    if (!st.recipients.length) { msg("Add at least one recipient first.", true); return; }
+    if (!st.confirm) {  /* second click confirms: no browser pop-ups */
+      st.confirm = 1; $("mSend").innerHTML = `${icon("mail")}Click again to send to ${st.recipients.length} ${st.recipients.length === 1 ? "person" : "people"}`;
+      st.ct = setTimeout(resetSend, 8000); return;
+    }
+    clearTimeout(st.ct); st.busy = true; st.confirm = 0; resetSend(); msg("Sending…");
+    try {
+      await postJSON("/api/mail/send", { ...fields(), recipients: st.recipients });
+      msg(`Sent to ${st.recipients.join(", ")}.`, false);
+      await histLoad();
+    } catch (e) { msg(e.message, true); await histLoad(); }
+    st.busy = false; resetSend();
+  });
+  const drawHist = rows => { $("mHist").innerHTML = rows.length ? `<div class="table-wrap"><table><thead><tr><th>When</th><th>To</th><th>Subject</th><th>Result</th></tr></thead><tbody>${rows.map(r => `<tr><td>${dayTime(r.sent_at)}</td><td>${esc(r.recipients)}</td><td>${esc(r.subject)}</td><td>${r.status === "sent" ? `<span class="tag ok">Sent</span>` : `<span class="tag bad" title="${esc(r.error || "")}">Failed</span>${r.error ? `<small class="dim"> ${esc(r.error)}</small>` : ""}`}</td></tr>`).join("")}</tbody></table></div>` : `<p class="dim">Nothing sent from here yet.</p>`; };
+  const histLoad = async () => { try { drawHist((await api(`/api/mail/${s.table}`)).history); } catch (_) {} };
+  S.mailHist = histLoad;
+  drawChips(); drawHist(d.history); preview();
+}
+
+
+/* ---------- automatic tests: #/random, #/scheduled and #/admin/email ---------- */
+const AUTO_PAGES = ["random", "scheduled", "admin"];
+let autoTimer = null;
+function autoSoon() { clearTimeout(autoTimer); autoTimer = setTimeout(() => S.autoRefresh?.(), 300); }
+const tagHTML = ([cls, text]) => `<span class="tag ${cls}">${esc(text)}</span>`;
+function roundTag(r) {
+  if (r.status === "running") return ["info", "Running"];
+  if (r.status === "completed") {
+    if (r.failed) return ["bad", `${r.failed} failed`];
+    return r.emails_failed ? ["warn", `Passed, ${sentence(r.emails_failed, "email", "emails")} failed`] : ["ok", "All passed"];
+  }
+  if (r.status === "skipped") return ["dim", "Skipped"];
+  if (r.status === "missed") return ["warn", "Missed"];
+  if (r.status === "interrupted") return ["warn", "Interrupted"];
+  return ["dim", r.status];
+}
+const RUN_TAG = { passed: ["ok", "Passed"], failed: ["bad", "Down"], error: ["bad", "Error"], running: ["info", "Running"], queued: ["dim", "Waiting"], skipped: ["dim", "Skipped"], interrupted: ["warn", "Interrupted"] };
+/* countdown from the seconds the server sent (the browser's time zone may differ from the server's) */
+const inText = (n, at) => { const s = n.in_s - (Date.now() - at) / 1000; return s <= 1 ? "due now" : `in ${dur(Math.round(s))}`; };
+function emailText(x) {
+  const e = x.email_status || "";
+  if (e === "sent") return `Email sent to ${x.email_to || "the recipients"}`;
+  if (e.startsWith("failed")) return `Email failed: ${e.replace(/^failed:\s*/, "")}`;
+  if (e === "disabled") return "No email (no recipients for this website)";
+  return ["queued", "running"].includes(x.status) ? "" : "No email";
+}
+const sentence = (n, one, many) => `${n} ${n === 1 ? one : many}`;
+const msgBox = id => (t, bad) => { const m = document.getElementById(id); if (!m) return; m.textContent = t || ""; m.className = "mail-msg" + (t ? (bad ? " bad" : " ok") : ""); };
+const switchHTML = (id, on, label) => `<button type="button" class="switch" id="${id}" role="switch" aria-checked="${!!on}" aria-label="${esc(label)}"><i></i></button>`;
+function bindSwitch(id, onChange) {
+  const b = document.getElementById(id); if (!b) return;
+  b.addEventListener("click", () => { b.setAttribute("aria-checked", b.getAttribute("aria-checked") !== "true"); onChange?.(b.getAttribute("aria-checked") === "true"); });
+}
+const switchOn = id => document.getElementById(id)?.getAttribute("aria-checked") === "true";
+
+function runsHTML(runs) {
+  return `<ul class="run-list">${runs.map(x => {
+    const t = RUN_TAG[x.status] || ["dim", x.status];
+    const facts = x.http_code ? `HTTP ${x.http_code} · ${fmtMs(x.response_ms)} ms` : (x.status === "failed" ? "No answer" : "");
+    return `<li><b>${esc(x.site_name)}</b>${tagHTML(t)}<span class="dim">${esc([facts, emailText(x)].filter(Boolean).join(" · "))}</span>${x.error && x.status !== "passed" ? `<small class="lasterr">${esc(x.error)}</small>` : ""}</li>`;
+  }).join("")}</ul>`;
+}
+function lastHTML(d) {
+  const r = d.last;
+  if (!r) return `<div class="panel-head"><div><h3>Last execution</h3><p>Nothing has run yet.</p></div></div><p class="dim">The first result appears here as soon as a test has run.</p>`;
+  const sent = r.emails_sent, failed = r.emails_failed;
+  return `<div class="panel-head"><div><h3>Last execution</h3><p>${esc(r.label)} · planned ${esc(r.planned_ist)}</p></div>${tagHTML(roundTag(r))}</div>
+    <dl class="mt-facts">
+      <div><dt>Started</dt><dd>${esc(r.started_ist || "—")}</dd></div>
+      <div><dt>Finished</dt><dd>${esc(r.finished_ist || "—")}</dd></div>
+      <div><dt>Websites</dt><dd>${r.passed ?? 0} of ${r.total ?? 0} passed${r.failed ? `, ${r.failed} failed` : ""}</dd></div>
+      <div><dt>Emails</dt><dd>${sentence(sent, "email sent", "emails sent")}${failed ? `, ${failed} failed` : ""}</dd></div>
+    </dl>${r.note ? `<p class="dim" style="margin-top:10px">${esc(r.note)}</p>` : ""}`;
+}
+function historyHTML(h, open) {
+  if (!h.length) return `<div class="panel-head"><div><h3>Execution history</h3><p>Every round that ran, was skipped or was missed.</p></div></div><p class="dim">No history yet.</p>`;
+  return `<div class="panel-head"><div><h3>Execution history</h3><p>Latest ${h.length}. Press Details to see each website.</p></div></div>
+    <div class="table-wrap"><table class="auto-hist"><thead><tr><th>Planned (IST)</th><th>Test</th><th>Result</th><th>Websites</th><th>Emails</th><th><span class="sr-only">Details</span></th></tr></thead><tbody>${h.map(r => `
+      <tr><td>${esc(r.planned_ist)}</td><td>${esc(r.label)}</td><td>${tagHTML(roundTag(r))}</td>
+        <td>${r.status === "completed" || r.status === "interrupted" ? `${r.passed ?? 0}/${r.total ?? 0}` : "—"}</td>
+        <td>${[r.emails_sent ? `${r.emails_sent} sent` : "", r.emails_failed ? `${r.emails_failed} failed` : ""].filter(Boolean).join(" · ") || "—"}</td>
+        <td>${["skipped", "missed"].includes(r.status) ? "" : `<button type="button" class="link-btn" data-round="${r.id}" aria-expanded="${open.has(r.id)}">${open.has(r.id) ? "Hide" : "Details"}</button>`}</td></tr>
+      ${open.has(r.id) ? `<tr class="detail"><td colspan="6" id="detail-${r.id}"><span class="dim">Loading…</span></td></tr>` : ""}
+      ${["skipped", "missed"].includes(r.status) && r.note ? `<tr class="detail"><td colspan="6"><span class="dim">${esc(r.note)}</span></td></tr>` : ""}`).join("")}</tbody></table></div>`;
+}
+async function fillDetails(open) {
+  for (const id of open) {
+    const cell = document.getElementById(`detail-${id}`); if (!cell) continue;
+    try { const d = await api(`/api/auto/round/${id}`); const c = document.getElementById(`detail-${id}`); if (c) c.innerHTML = (d.note ? `<p class="dim">${esc(d.note)}</p>` : "") + runsHTML(d.runs); } catch (e) { cell.textContent = e.message; }
+  }
+}
+
+async function showAuto(kind) {
+  const token = S.pageToken = (S.pageToken || 0) + 1;  /* a newer page load makes this one stop */
+  try { if (!S.overview) await loadOverview(); } catch (_) { /* the page works without it */ }
+  if (token !== S.pageToken) return;
+  renderRailSites();
+  const random = kind === "random";
+  const open = new Set(), seen = new Set();   /* seen: running rounds already opened once (so Hide sticks) */
+  main.innerHTML = `
+    <header class="page-head"><div>
+      <h1>${random ? "Random test" : "Scheduled test"}</h1>
+      <p class="lede">${random
+        ? "Tests all 9 websites at random times, then emails each website's recipients. A manual test never sends email; this one always does."
+        : "Tests all 9 websites every day at fixed times (India time), then emails each website's recipients."}</p></div></header>
+    <div class="auto-grid">
+      <section class="panel" id="autoForm" aria-label="Settings"><div class="skel" style="height:260px"></div></section>
+      <section class="panel" id="autoStatus" aria-label="${random ? "Current configuration" : "Scheduler"}"><div class="skel" style="height:260px"></div></section>
+    </div>
+    <section class="panel" id="autoLast" style="margin-top:20px" aria-label="Last execution"></section>
+    <section class="panel" id="autoHist" style="margin-top:20px" aria-label="Execution history"></section>`;
+  let d;
+  try { d = await api(`/api/auto/${kind}`); } catch (e) { if (token === S.pageToken) main.insertAdjacentHTML("beforeend", errorBox(e)); return; }
+  if (token !== S.pageToken || location.hash.split("/")[1] !== kind) return;  /* the user already moved on */
+  setLive(true, random ? "Random test" : "Scheduled test");
+  const $ = id => document.getElementById(id), msg = msgBox("aMsg");
+  $("autoForm").innerHTML = random ? randomFormHTML(d) : scheduledFormHTML(d);
+  (random ? bindRandomForm : bindScheduledForm)(d, msg, nd => { d = nd; paintLive(d); });
+
+  function paintLive(x) {
+    if (!$("autoStatus")) return;
+    x._at = Date.now();
+    $("autoStatus").innerHTML = random ? randomStatusHTML(x) : scheduledStatusHTML(x);
+    $("autoLast").innerHTML = lastHTML(x);
+    if (x.running && !seen.has(x.running)) { seen.add(x.running); open.add(x.running); }
+    $("autoHist").innerHTML = historyHTML(x.history, open);
+    fillDetails(open);
+  }
+  $("autoHist").addEventListener("click", e => {
+    const b = e.target.closest("[data-round]"); if (!b) return;
+    const id = +b.dataset.round; open.has(id) ? open.delete(id) : open.add(id);
+    $("autoHist").innerHTML = historyHTML(d.history, open); fillDetails(open);
+    $("autoHist").querySelector(`[data-round="${id}"]`)?.focus({ preventScroll: true });
+  });
+  paintLive(d);
+  S.autoRefresh = async () => {
+    if (!$("autoStatus")) return;
+    try { d = await api(`/api/auto/${kind}`); paintLive(d); } catch (_) { /* tried again at the next event or tick */ }
+  };
+  let beat = 0;
+  S.timer = setInterval(() => {
+    if (skipWhenHidden()) return;
+    if (++beat % 3 === 0) S.autoRefresh?.();            /* every 15 s: fetch the latest */
+    else if ($("autoStatus")) $("autoStatus").innerHTML = random ? randomStatusHTML(d) : scheduledStatusHTML(d);  /* in between: keep the countdown moving */
+  }, 5000);
+}
+
+function schedulerBadge(sc) {
+  if (!sc.enabled) return `<span class="tag bad">Switched off</span>`;
+  return sc.running ? `<span class="tag ok">Running</span>` : `<span class="tag bad">Not responding</span>`;
+}
+function nextBlock(x, none) {
+  return x.next
+    ? `<div class="big-time"><b>${esc(x.next.ist)}</b><span>${inText(x.next, x._at)}${x.next.label && x.kind === "scheduled" ? ` · ${esc(x.next.label)}` : ""}</span></div>`
+    : `<p class="dim">${none}</p>`;
+}
+
+/* --- Random test --- */
+function randomFormHTML(d) {
+  return `<div class="panel-head"><div><h3>Settings</h3><p>Choose how many tests to run, and in how many hours. Press Save to apply.</p></div></div>
+    <div class="sw-row">${switchHTML("rEnabled", d.enabled, "Random testing")}<label for="rEnabled">Random testing is <b id="rEnabledText">${d.enabled ? "on" : "off"}</b></label></div>
+    <div class="field-row">
+      <div class="field"><label for="rCount">Number of tests</label><input id="rCount" type="number" min="1" max="50" step="1" inputmode="numeric" value="${d.count}"></div>
+      <div class="field"><label for="rHours">In every (hours)</label><input id="rHours" type="number" min="1" max="168" step="1" inputmode="numeric" value="${d.interval_hours}"></div>
+    </div>
+    <p class="auto-sum" id="rSum"></p>
+    <div class="mail-msg" id="aMsg" role="status" aria-live="polite"></div>
+    <div class="btn-row"><button type="button" class="btn gold" id="aSave">Save settings</button></div>`;
+}
+function bindRandomForm(d, msg, done) {
+  const $ = id => document.getElementById(id);
+  const sum = () => { const n = +$("rCount").value, h = +$("rHours").value;
+    $("rSum").textContent = n >= 1 && h >= 1 ? `${sentence(n, "test", "tests")} ${n === 1 ? "at a random time" : "at random times"} in every ${h === 1 ? "hour" : h + " hours"}, each testing all 9 websites.` : ""; };
+  bindSwitch("rEnabled", on => { $("rEnabledText").textContent = on ? "on" : "off"; msg(""); });
+  ["rCount", "rHours"].forEach(id => $(id).addEventListener("input", () => { sum(); msg(""); }));
+  sum();
+  $("aSave").addEventListener("click", async () => {
+    const b = $("aSave"); b.disabled = true; msg("Saving…");
+    try { done(await postJSON("/api/auto/random/settings", { enabled: switchOn("rEnabled"), count: $("rCount").value, interval_hours: $("rHours").value })); msg("Saved. The new settings apply to future tests."); }
+    catch (e) { msg(e.message, true); }
+    b.disabled = false;
+  });
+}
+function randomStatusHTML(d) {
+  const up = d.upcoming || [];
+  return `<div class="panel-head"><div><h3>Current configuration</h3><p>What is saved and running now.</p></div>${tagHTML(d.enabled ? ["ok", "On"] : ["dim", "Off"])}</div>
+    <p class="auto-sum">${d.enabled ? `${sentence(d.count, "test", "tests")} ${d.count === 1 ? "at a random time" : "at random times"} in every ${d.interval_hours === 1 ? "hour" : d.interval_hours + " hours"}.` : "Random testing is off. Nothing will run until you turn it on and save."}</p>
+    <h4 class="sub-h">Next random test</h4>${d.scheduler.enabled ? nextBlock(d, d.enabled ? "No time is planned yet. The next window is planned automatically." : "Not planned (random testing is off).") : `<p class="dim">Nothing will run: the scheduler is switched off.</p>`}
+    ${d.window ? `<p class="dim" style="margin-top:8px">Current window: ${esc(d.window.start_ist)} to ${esc(d.window.end_ist)}</p>` : ""}
+    ${up.length ? `<h4 class="sub-h">Planned in this window (${up.length})</h4><div class="chips">${up.map(u => `<span class="chip-r">${esc(u.ist)}</span>`).join("")}</div>` : ""}
+    ${cronWarnHTML(d.scheduler)}
+    <p class="dim" style="margin-top:12px">${esc(d.scheduler.enabled ? (d.scheduler.running ? "Scheduler is running." : "The scheduler is not responding.") : d.scheduler.note)}</p>`;
+}
+
+/* --- Scheduled test --- */
+function scheduledFormHTML(d) {
+  return `<div class="panel-head"><div><h3>Daily schedule</h3><p>Times are India Standard Time (IST). Press Save to apply.</p></div></div>
+    <div class="sw-row">${switchHTML("sEnabled", d.enabled, "Scheduled testing")}<label for="sEnabled">Scheduled testing is <b id="sEnabledText">${d.enabled ? "on" : "off"}</b></label></div>
+    <div class="slots">${d.slots.map(s => `
+      <div class="slot-row"><span class="slot-name">${esc(s.label)}</span>
+        <input type="time" id="sT-${s.id}" value="${esc(s.time)}" aria-label="${esc(s.label)} time (IST)" required>
+        ${switchHTML("sOn-" + s.id, s.enabled, s.label + " on or off")}</div>`).join("")}</div>
+    <div class="mail-msg" id="aMsg" role="status" aria-live="polite"></div>
+    <div class="btn-row"><button type="button" class="btn gold" id="aSave">Save schedule</button>
+      <button type="button" class="btn" id="sReset">Reset to 09:00 / 15:00 / 21:00</button></div>`;
+}
+function bindScheduledForm(d, msg, done) {
+  const $ = id => document.getElementById(id), DEF = { morning: "09:00", afternoon: "15:00", night: "21:00" };
+  bindSwitch("sEnabled", on => { $("sEnabledText").textContent = on ? "on" : "off"; msg(""); });
+  d.slots.forEach(s => { bindSwitch("sOn-" + s.id, () => msg("")); $("sT-" + s.id).addEventListener("input", () => msg("")); });
+  $("sReset").addEventListener("click", () => { d.slots.forEach(s => { $("sT-" + s.id).value = DEF[s.id]; $("sOn-" + s.id).setAttribute("aria-checked", "true"); }); $("sEnabled").setAttribute("aria-checked", "true"); $("sEnabledText").textContent = "on"; msg("Defaults filled in. Press Save to apply."); });
+  $("aSave").addEventListener("click", async () => {
+    const b = $("aSave"); b.disabled = true; msg("Saving…");
+    try { done(await postJSON("/api/auto/scheduled/settings", { enabled: switchOn("sEnabled"), slots: d.slots.map(s => ({ id: s.id, time: $("sT-" + s.id).value, enabled: switchOn("sOn-" + s.id) })) })); msg("Saved. The new times apply from now on."); }
+    catch (e) { msg(e.message, true); }
+    b.disabled = false;
+  });
+}
+/* Shown on the Scheduled and Random pages when checks that did not come from this scheduler were saved recently. */
+const cronWarnHTML = sc => sc && sc.enabled && sc.other_checks && sc.other_checks.count
+  ? `<p class="auto-warn">${tagHTML(["warn", "Is cron also running?"])} ${sc.other_checks.count} ${sc.other_checks.count === 1 ? "check" : "checks"} on ${sc.other_checks.sites} ${sc.other_checks.sites === 1 ? "website" : "websites"} ${sc.other_checks.count === 1 ? "was" : "were"} saved in the last 24 hours without this scheduler (cron or a script run by hand). If cron also runs the 9 scripts, every website is tested twice and the emails are doubled: use cron or these pages, not both.</p>` : "";
+function scheduledStatusHTML(d) {
+  const sc = d.scheduler, last = d.last;
+  return `<div class="panel-head"><div><h3>Scheduler</h3><p>Runs inside the dashboard service, so no cron job is needed.</p></div>${schedulerBadge(sc)}</div>
+    <h4 class="sub-h">Next execution</h4>${sc.enabled ? nextBlock(d, d.enabled ? "No enabled time is set." : "Scheduled testing is off.") : `<p class="dim">Nothing will run: the scheduler is switched off.</p>`}
+    <h4 class="sub-h">Last execution</h4>
+    ${last ? `<p>${tagHTML(roundTag(last))} <span class="dim">${esc(last.label)} · ${esc(last.planned_ist)}</span></p>` : `<p class="dim">Nothing has run yet.</p>`}
+    ${cronWarnHTML(sc)}
+    <p class="dim" style="margin-top:12px">${sc.enabled ? `Last scheduler check: ${sc.last_tick_s == null ? "not yet" : (t => t < 5 ? "just now" : dur(t) + " ago")(sc.last_tick_s + Math.round((Date.now() - d._at) / 1000))}. A test that is more than ${sc.grace_min} minutes late (for example while the service was stopped) is recorded as missed, not run.` : esc(sc.note)}</p>`;
+}
+
+/* --- Email recipients (admin) --- */
+async function showAdminEmail() {
+  const token = S.pageToken = (S.pageToken || 0) + 1;
+  try { if (!S.overview) await loadOverview(); } catch (_) { /* optional */ }
+  if (token !== S.pageToken) return;
+  renderRailSites();
+  main.innerHTML = `<header class="page-head"><div><h1>Email recipients</h1>
+    <p class="lede">Choose who receives the email after every Scheduled and Random test, website by website. Mail is sent with the SMTP account in the server's .env file.</p></div></header>
+    <div class="skel" style="height:300px"></div>`;
+  let d;
+  try { d = await api("/api/notify"); } catch (e) { if (token === S.pageToken) main.insertAdjacentHTML("beforeend", errorBox(e)); return; }
+  if (token !== S.pageToken || location.hash.split("/")[1] !== "admin") return;
+  setLive(true, "Email recipients");
+  const msg = msgBox("nMsg");
+  let armed = null, armTimer = null;
+  const typed = { email: "", name: "" };   /* the add form is redrawn with the lists: keep what was typed */
+  const paint = () => {
+    const $ = id => document.getElementById(id);
+    const orgs = [...new Set(d.sites.map(s => s.org))];
+    const rs = d.recipients;
+    main.innerHTML = `
+      <header class="page-head"><div><h1>Email recipients</h1>
+        <p class="lede">Choose who receives the email after every Scheduled and Random test, website by website. Mail is sent with the SMTP account in the server's .env file.</p></div></header>
+      ${d.smtp_ready ? "" : `<div class="notice"><b>Mail is not set up on this server.</b> SMTP_USER and SMTP_PASSWORD are missing in .env, so tests will run but emails will fail.</div>`}
+      <section class="panel" aria-label="Add a recipient">
+        <div class="panel-head"><div><h3>Add a recipient</h3><p>A new recipient receives the emails of every website until you untick some below.</p></div></div>
+        <form class="add-form" id="nForm" novalidate>
+          <div class="field"><label for="nEmail">Email address</label><input id="nEmail" type="email" inputmode="email" autocomplete="off" placeholder="name@company.com" required></div>
+          <div class="field"><label for="nName">Name <span class="dim">(optional)</span></label><input id="nName" maxlength="80" autocomplete="off" placeholder="e.g. Aavantika IT team"></div>
+          <button type="submit" class="btn gold" id="nAdd">${icon("mail")}Add recipient</button>
+        </form>
+        <div class="mail-msg" id="nMsg" role="status" aria-live="polite"></div>
+      </section>
+      <section class="panel" style="margin-top:20px" aria-label="Recipients">
+        <div class="panel-head"><div><h3>Recipients</h3><p>${rs.length ? `${sentence(rs.length, "address", "addresses")}. Turn one off to stop all its emails without deleting it.` : "Nobody yet."}</p></div></div>
+        ${rs.length ? `<div class="table-wrap"><table class="recips"><thead><tr><th>Email</th><th>Name</th><th>Receives</th><th>On</th><th><span class="sr-only">Remove</span></th></tr></thead><tbody>${rs.map(r => {
+          const n = Object.values(r.sites).filter(Boolean).length;
+          return `<tr class="${r.enabled ? "" : "off"}"><td><b>${esc(r.email)}</b></td><td>${esc(r.name) || '<span class="dim">—</span>'}</td>
+            <td>${n === d.sites.length ? "All websites" : n ? sentence(n, "website", "websites") : "No website"}</td>
+            <td>${switchHTML("rc-" + r.id, r.enabled, "Send emails to " + r.email)}</td>
+            <td><button type="button" class="btn" data-del="${r.id}">${armed === r.id ? "Click again to remove" : "Remove"}</button></td></tr>`; }).join("")}</tbody></table></div>`
+          : `<div class="empty" role="status">${icon("mail")}<b>No recipients yet</b><span>Add an address above. Until you do, tests still run but no email is sent.${d.default_mail_to.length ? ` (The .env file lists ${esc(d.default_mail_to.join(", "))}; it is imported the first time the dashboard starts.)` : ""}</span></div>`}
+      </section>
+      ${rs.length ? `<section class="panel" style="margin-top:20px" aria-label="Who receives which website">
+        <div class="panel-head"><div><h3>Who receives which website</h3><p>Tick the websites each recipient should be emailed about. Websites are the clients.</p></div></div>
+        <div class="table-wrap"><table class="matrix"><thead><tr><th>Website</th>${rs.map(r => `<th class="${r.enabled ? "" : "off"}" title="${esc(r.email)}"><span class="mx-mail">${esc(r.email)}</span>
+          <span class="mx-acts"><button type="button" class="link-btn" data-all="${r.id}:1">All</button><button type="button" class="link-btn" data-all="${r.id}:0">None</button></span></th>`).join("")}<th>Gets email</th></tr></thead><tbody>
+        ${orgs.map(o => `<tr class="org-row"><td colspan="${rs.length + 2}">${esc(o)}</td></tr>` + d.sites.filter(s => s.org === o).map(s => `
+          <tr><td>${esc(s.name)}</td>${rs.map(r => `<td class="${r.enabled ? "" : "off"}"><input type="checkbox" data-map="${r.id}:${s.table}" ${r.sites[s.table] ? "checked" : ""} aria-label="${esc(r.email)} receives ${esc(s.name)}"></td>`).join("")}
+          <td>${s.recipients.length ? `<span class="tag ok">${s.recipients.length}</span>` : `<span class="tag warn">Nobody</span>`}</td></tr>`).join("")).join("")}
+        </tbody></table></div></section>` : ""}`;
+    bindAdmin();
+    $("nEmail").value = typed.email; $("nName").value = typed.name;
+    rs.forEach(r => bindSwitch("rc-" + r.id, on => act(`/api/notify/recipient/${r.id}`, { enabled: on })));
+  };
+  /* one change at a time, in click order, so a slow reply can never overwrite a newer one */
+  let chain = Promise.resolve();
+  const act = (url, body, okText, before) => (chain = chain.then(async () => {
+    try { d = Object.assign(d, await postJSON(url, body)); armed = null; before?.(); paint(); if (okText) msgBox("nMsg")(okText); return true; }
+    catch (e) { paint(); msgBox("nMsg")(e.message, true); return false; }   /* repaint = put the ticked boxes back as saved */
+  }));
+  function bindAdmin() {
+    const $ = id => document.getElementById(id);
+    $("nForm").addEventListener("submit", async e => {
+      e.preventDefault();
+      const email = $("nEmail").value.trim();
+      if (!email) { msg("Enter an email address.", true); $("nEmail").setAttribute("aria-invalid", "true"); $("nEmail").focus(); return; }
+      $("nAdd").disabled = true;
+      const ok = await act("/api/notify/recipient", { email, name: $("nName").value }, `Added ${email}.`, () => { typed.email = ""; typed.name = ""; });
+      if (!ok && $("nAdd")) { $("nAdd").disabled = false; $("nEmail").setAttribute("aria-invalid", "true"); $("nEmail").focus(); }
+    });
+    $("nEmail").addEventListener("input", () => { typed.email = $("nEmail").value; $("nEmail").removeAttribute("aria-invalid"); msg(""); });
+    $("nName").addEventListener("input", () => { typed.name = $("nName").value; });
+    main.querySelectorAll("[data-del]").forEach(b => b.addEventListener("click", async () => {
+      const id = +b.dataset.del;
+      if (armed !== id) { armed = id; clearTimeout(armTimer); armTimer = setTimeout(() => { armed = null; if (location.hash.startsWith("#/admin")) paint(); }, 8000); paint(); main.querySelector(`[data-del="${id}"]`)?.focus(); return; }
+      clearTimeout(armTimer); await act(`/api/notify/recipient/${id}/delete`, {});
+    }));
+    main.querySelectorAll("[data-map]").forEach(c => c.addEventListener("change", () => { const [r, site] = c.dataset.map.split(":"); act("/api/notify/map", { recipient: +r, site, enabled: c.checked }); }));
+    main.querySelectorAll("[data-all]").forEach(b => b.addEventListener("click", () => { const [r, on] = b.dataset.all.split(":"); act("/api/notify/map", { recipient: +r, site: "*", enabled: on === "1" }); }));
+  }
+  paint();
+  S.autoRefresh = async () => {  /* "Refresh now": reload the list, but never wipe a half-typed address */
+    if (!document.getElementById("nForm")) return;
+    if (document.getElementById("nEmail").value || document.getElementById("nName").value || armed) return;
+    try { d = await api("/api/notify"); paint(); } catch (_) { /* tried again next time */ }
+  };
+}

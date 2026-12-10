@@ -257,6 +257,59 @@ Rows older than `MANUAL_KEEP_DAYS` (default 90) are deleted automatically. The s
 
 ---
 
+## 7b. Automatic tests (Scheduled, Random) and email recipients
+
+Two engines run in a background thread of the dashboard service (`dashboard/autotests.py`), so no cron lines are needed (**do not also schedule the 9 scripts with cron**, or each website is tested twice). Turn them off with `AUTO_ENABLED=false`.
+
+```
+ tick every 10 s ──▶ Scheduled engine (09:00 / 15:00 / 21:00 IST)   Random engine (N times per Y hours)
+                          │  claim (kind, slot, planned_for) in auto_rounds  ── UNIQUE: exactly once
+                          ▼
+                     round = 9 websites, 3 at a time, per website:
+                     python3 <site>_monitor.py --email   env MAIL_TO=<that website's recipients>
+                                                         env ZEMBO_AUTO_RUN=<auto_runs id>
+                          ▼  monitor_db.save(): normal site table row  +  fills the auto_runs row
+                     hub event {"type":"auto"} ──▶ open pages redraw without a refresh
+```
+
+* **Same scripts, email on.** Unlike a manual test, the round is not a manual run (`ZEMBO_MANUAL_RUN` is removed from the environment), so the result goes to the website's table and counts in uptime, exactly like a cron row. With no recipient for a website the script runs with `--no-email` (shown as "No email").
+* **Times.** IST is a fixed +05:30 offset. Stored times are the server's local time, like the rest of the database; the pages show IST.
+* **Scheduled.** Defaults 09:00, 15:00, 21:00; each slot has a time and an on/off switch, plus a master switch. Two enabled slots cannot share a time.
+* **Random.** `count` 1–50, `interval_hours` 1–168. Windows are consecutive blocks; N times are drawn per window and stored in `random_plan`. Saving re-plans from now (finished rounds stay in the history); switching off clears the plan.
+* **No duplicates.** The slot/time is claimed first (`INSERT` on a `UNIQUE` key). One round per kind at a time (a second is recorded as `skipped`), and a website already under test is skipped. Manual tests take no lock and never block a round.
+* **Late and restarts.** More than `AUTO_GRACE_MIN` (default 30) minutes late → `missed`, not run. Rounds and runs left `queued`/`running` by a restart become `interrupted` and are never repeated. Fires from before the settings were last saved are ignored, so saving never invents missed rounds.
+* **Keeping data.** Rounds, runs and plan rows older than `AUTO_KEEP_DAYS` (180) are deleted at start-up.
+
+### Tables
+
+| Table | Holds |
+|---|---|
+| `auto_settings(key, value)` | JSON settings for `scheduled` and `random`, the one-time seed flag |
+| `auto_rounds` | one row per round: `kind` (scheduled/random), `slot`, `planned_for`, `status` (running, completed, skipped, missed, interrupted), start/finish, totals |
+| `auto_runs` | one row per website per round: status, HTTP code, response ms, `email_status`, `email_to`, `site_row_id` (the row it added to the site table) |
+| `random_plan` | the planned random times: `pending`, `done`, `missed` |
+| `notify_recipients(id, email, name, enabled)` and `notify_map(recipient_id, site, enabled)` | who is emailed about which website |
+
+### API (all need the dashboard login; POST needs header `X-Zembo: 1`)
+
+Bodies are JSON objects. Switches (`enabled`) must be real `true`/`false`; anything invalid gets a 400 with a plain message. Every response carries `X-Server-UTC-Offset` (minutes), the UTC offset of the server's clock, which the page uses to read the stored times. Times in the answers are given in IST (`ist`, `planned_ist`, `started_ist`) and countdowns as seconds (`in_s`), so a page never depends on its own time zone.
+
+| Request | Purpose |
+|---|---|
+| `GET /api/auto/scheduled`, `GET /api/auto/random` | settings, next time, last round, history, scheduler status |
+| `GET /api/auto/round/<id>` | the per-website results of one round |
+| `POST /api/auto/scheduled/settings` `{enabled, slots:[{id,time,enabled}]}` | save the schedule |
+| `POST /api/auto/random/settings` `{enabled, count, interval_hours}` | save the random settings |
+| `GET /api/notify` | recipients, their website mapping, per-website summary, `smtp_ready` |
+| `POST /api/notify/recipient` `{email, name}` | add (mapped to all websites) |
+| `POST /api/notify/recipient/<id>` `{enabled}` or `{name}` · `POST …/<id>/delete` | switch on/off, rename, remove |
+| `POST /api/notify/map` `{recipient, site or "*", enabled}` | tick or untick one website, or all |
+| `GET /api/events` | adds an `auto` event when a round changes |
+
+The hand-written **Draft mail** page is switched off (`MAIL_DRAFT_ENABLED=false`); its API answers 404 and the code and tables are kept.
+
+---
+
 ## 8. Deployment
 
 One codebase, three independent pieces. Scheduling the 9 scripts is done by the server admin (list of commands in `README.md`, "Scheduling"; an nginx snippet for HTTPS is in the README too). Files in `deploy/`:
@@ -279,8 +332,8 @@ cd ~/webautomation && git pull && sudo systemctl restart zembo-dashboard   # dep
 
 | If this stops… | …this is affected |
 |---|---|
-| Dashboard service | Nothing else. Cron checks, emails and the database continue. |
-| Cron / the schedule | No new scheduled checks or alert emails (the dashboard shows the old data). |
+| Dashboard service | The automatic tests pause too (they run inside it): a test that falls due while it is stopped is recorded as missed if it is later than `AUTO_GRACE_MIN`. Cron checks, emails and the database continue. |
+| Cron / the schedule | No new cron checks or alert emails (the dashboard shows the old data). The dashboard's own Scheduled and Random tests are unaffected. |
 | A manual test | Nothing. It writes only `manual_runs`, sends no email, takes no cron lock. |
 
 Note: there is no alert if the whole server or cron stops, because nothing watches the watcher. An external heartbeat (for example a cron line that pings a monitoring service) can be added later.

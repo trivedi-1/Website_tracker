@@ -40,8 +40,11 @@ from http.cookies import SimpleCookie
 from urllib.parse import parse_qs, urlparse
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "cron" / "shared"))  # monitor_db.py
+import autotests
 import diagnose
+import mail_drafts
 import manual_tests
+import notify
 from sites import BY_TABLE, SITES
 
 HERE = Path(__file__).resolve().parent.parent      # project root: .env, monitor.db, logs/
@@ -71,6 +74,9 @@ DB_PATH = Path(ENV.get("MONITOR_DB") or HERE / "monitor.db")
 SLOW_MS = int(ENV.get("DASHBOARD_SLOW_MS") or 10000)
 HUB = manual_tests.Hub()
 RUNNER = None  # created in main() so importing this file has no side effects
+SCHED = None   # the automatic-test scheduler, created in main()
+# The per-site Mail draft page is switched off for now (code and tables are kept).
+MAIL_DRAFT = str(ENV.get("MAIL_DRAFT_ENABLED", "")).strip().lower() in ("1", "true", "yes", "on")
 
 
 # ---------------------------------------------------------------- data access
@@ -193,7 +199,7 @@ def api_overview():
     if con:
         con.close()
     return {"generated_at": datetime.now().strftime(FMT), "slow_ms": SLOW_MS,
-            "db_exists": DB_PATH.exists(), "sites": sites}
+            "db_exists": DB_PATH.exists(), "sites": sites, "features": {"mail_draft": MAIL_DRAFT}}
 
 
 def uptime_empty():
@@ -248,6 +254,42 @@ _REL_COLS = ("{id}, {at} AS checked_at, url, {st} AS status, homepage_ok, http_c
              "check2_type, check2_ok, check2_detail, check2_ms, error, {em} AS email_status, '{src}' AS source")
 
 
+def mail_row(table):
+    """The site's newest finished check (scheduled or manual): the base of its mail draft."""
+    con = db()
+    try:
+        rows = latest_checks(con, table, 1) if con and has_table(con, table) else []
+    finally:
+        if con:
+            con.close()
+    if not rows:
+        raise ValueError("No check has been recorded for this website yet. Run a test first.")
+    return rows[0]
+
+
+def api_mail(table):
+    site = BY_TABLE.get(table)
+    if not site:
+        return None
+    con = db()
+    try:
+        try:
+            row = latest_checks(con, table, 1)[0] if con and has_table(con, table) else None
+        except IndexError:
+            row = None
+        out = {"site": {"table": table, "name": site["name"], "org": site["org"],
+                        "logo": site["logo"]},
+               "draft": mail_drafts.defaults(site, row) if row else None,
+               "recipients": mail_drafts.saved_recipients(con, table) if con else [],
+               "default_recipients": mail_drafts.split_addresses(ENV.get("MAIL_TO", "")),
+               "smtp_ready": bool(ENV.get("SMTP_USER") and ENV.get("SMTP_PASSWORD")),
+               "history": mail_drafts.history(con, table) if con else []}
+    finally:
+        if con:
+            con.close()
+    return out
+
+
 def rows_relation(con, table, source=""):
     """The rows the data explorer reads: scheduled checks and/or finished manual tests of one site,
     in one shape. Manual tests stay out of uptime, the chart and outages; they are only listed here."""
@@ -293,6 +335,14 @@ def source_of(q):
     return q.get("source") if q.get("source") in ("scheduled", "manual") else ""
 
 
+def whole(q, key, default):
+    """A whole-number query value (page, size), or a plain 400 message."""
+    try:
+        return int(q.get(key) or default)
+    except ValueError:
+        raise ValueError(f"'{key}' must be a whole number") from None
+
+
 def api_rows(table, q):
     if table not in BY_TABLE:
         return None
@@ -301,10 +351,10 @@ def api_rows(table, q):
         return {"table": table, "total": 0, "rows": [], "page": 1, "size": 25, "columns": COLUMNS}
     rel, rel_args = rows_relation(con, table, source_of(q))
     where, args, order = rows_query(table, q)
-    size = min(max(int(q.get("size") or 25), 5), 200)
+    size = min(max(whole(q, "size", 25), 5), 200)
     total = con.execute(f"SELECT COUNT(*) FROM {rel} {where}", rel_args + args).fetchone()[0]
     pages = max(1, -(-total // size))
-    page = min(max(int(q.get("page") or 1), 1), pages)
+    page = min(max(whole(q, "page", 1), 1), pages)
     rows = [dict(r) for r in con.execute(
         f"SELECT * FROM {rel} {where} {order} LIMIT ? OFFSET ?", rel_args + args + [size, (page - 1) * size])]
     con.close()
@@ -313,6 +363,14 @@ def api_rows(table, q):
             "slow" if (r["response_ms"] or 0) >= SLOW_MS else "online")
     return {"table": table, "total": total, "rows": rows, "page": page, "pages": pages,
             "size": size, "columns": COLUMNS, "slow_ms": SLOW_MS}
+
+
+def csv_safe(v):
+    """Spreadsheets run text that starts with = + - @ as a formula. Some columns hold text sent by the
+    monitored websites, so such cells get a leading apostrophe (the file is read as plain text)."""
+    if isinstance(v, str) and v[:1] in ("=", "+", "-", "@", "\t", "\r"):
+        return "'" + v
+    return v
 
 
 def rows_csv(table, q):
@@ -325,7 +383,7 @@ def rows_csv(table, q):
         rel, rel_args = rows_relation(con, table, source_of(q))
         where, args, order = rows_query(table, q)
         for r in con.execute(f"SELECT * FROM {rel} {where} {order}", rel_args + args):
-            w.writerow([r[c] if c in r.keys() else "" for c in cols])
+            w.writerow([csv_safe(r[c]) if c in r.keys() else "" for c in cols])
         con.close()
     return buf.getvalue().encode("utf-8")
 
@@ -349,9 +407,22 @@ class Lockout:
             self.until.pop(ip, None)
             return 0
 
+    MAX_TRACKED = 5000   # addresses remembered at once; stale ones are swept so memory cannot grow without end
+
+    def _sweep(self, now):
+        for ip in [k for k, v in self.fails.items() if now - v[-1] >= self.WINDOW]:
+            del self.fails[ip]
+        for ip in [k for k, t in self.until.items() if t <= now]:
+            del self.until[ip]
+        if len(self.fails) > self.MAX_TRACKED:      # still too many recent failures: forget the oldest half
+            for ip in sorted(self.fails, key=lambda k: self.fails[k][-1])[:len(self.fails) // 2]:
+                del self.fails[ip]
+
     def fail(self, ip):
         now = time.time()
         with self.lock:
+            if len(self.fails) + len(self.until) > self.MAX_TRACKED:
+                self._sweep(now)
             hits = [t for t in self.fails.get(ip, []) if now - t < self.WINDOW] + [now]
             self.fails[ip] = hits
             if len(hits) >= self.MAX_FAILS:
@@ -364,6 +435,7 @@ class Lockout:
 
 
 LOCKOUT = Lockout()
+SSE_MAX, SSE_OPEN, SSE_LOCK = 60, 0, threading.Lock()   # each live-update stream keeps a thread
 
 # ---------------------------------------------------------------- login sessions
 # A signed cookie ("user|expiry|signature"). The signing key is random and lives only in memory,
@@ -394,11 +466,28 @@ def check_session(token, user):
 # ---------------------------------------------------------------- HTTP
 class Handler(BaseHTTPRequestHandler):
     server_version = "SiteMonitorDashboard/1.0"
+    sys_version = ""          # do not announce the Python version
+    timeout = 30              # a connection that sends nothing for 30 s is dropped (slow-connection attacks)
     user = password = ""
 
     def log_message(self, fmt, *args):  # quieter console
         if "/api/" not in (args[0] if args else ""):
             sys.stderr.write("%s %s\n" % (self.address_string(), fmt % args))
+
+    def client_ip(self):
+        """The caller's address. Behind a reverse proxy on this machine every request arrives from
+        127.0.0.1, so the proxy's X-Forwarded-For is used (its LAST entry: the one the proxy added;
+        earlier ones can be forged). A direct caller's header is ignored."""
+        ip = self.client_address[0]
+        if ip in ("127.0.0.1", "::1"):
+            last = self.headers.get("X-Forwarded-For", "").split(",")[-1].strip()
+            if last and len(last) <= 64:
+                return last
+        return ip
+
+    def end_headers(self):
+        self._headers_sent = True
+        super().end_headers()
 
     def session_ok(self):
         try:
@@ -432,6 +521,19 @@ class Handler(BaseHTTPRequestHandler):
             self.send_header("Content-Encoding", "gzip")
         self.send_header("Vary", "Accept-Encoding")
         self.send_header("X-Content-Type-Options", "nosniff")
+        # The times stored in monitor.db are this machine's local clock. Tell the page its UTC offset
+        # (minutes) so it reads them correctly whatever time zone the server or the browser is in.
+        self.send_header("X-Server-UTC-Offset", str(int((time.localtime().tm_gmtoff or 0) // 60)))
+        self.send_header("X-Frame-Options", "SAMEORIGIN")        # no embedding by other sites (clickjacking)
+        self.send_header("Referrer-Policy", "no-referrer")
+        # Everything the app loads comes from this server. Inline scripts/styles are still allowed
+        # (the page has a small theme script and inline styles); other hosts are not.
+        self.send_header("Content-Security-Policy",
+                         "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; "
+                         "img-src 'self' data:; font-src 'self'; connect-src 'self'; object-src 'none'; "
+                         "base-uri 'self'; form-action 'self'; frame-ancestors 'self'")
+        if self.headers.get("X-Forwarded-Proto") == "https":
+            self.send_header("Strict-Transport-Security", "max-age=15552000")
         # data: never cached; html/js/css: always re-checked (so a new version shows at once);
         # fonts and images: cached for 5 minutes
         if "json" in ctype or "csv" in ctype:
@@ -475,7 +577,9 @@ class Handler(BaseHTTPRequestHandler):
         self.send(200, path.read_bytes(), ctype, extra)
 
     def require_login(self):
-        ip = self.client_address[0]
+        if self.session_ok():       # a valid session is never affected by someone else's wrong passwords
+            return True
+        ip = self.client_ip()
         wait = LOCKOUT.blocked(ip)
         if wait:  # too many wrong passwords from this address: refuse without checking
             body = b"Too many failed logins. Try again later."
@@ -507,7 +611,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def login_post(self):
         """POST /login {username,password,remember}: sets the session cookie."""
-        ip = self.client_address[0]
+        ip = self.client_ip()
         wait = LOCKOUT.blocked(ip)
         if wait:
             return self.send(429, json.dumps({"error": f"Too many attempts. Try again in {wait // 60 + 1} min."}).encode(),
@@ -515,8 +619,10 @@ class Handler(BaseHTTPRequestHandler):
         if self.headers.get("X-Zembo") != "1":
             return self.json({"error": "Missing X-Zembo header"}, 403)
         try:
-            n = int(self.headers.get("Content-Length") or 0)
+            n = max(0, int(self.headers.get("Content-Length") or 0))
             body = json.loads(self.rfile.read(min(n, 4096)) or b"{}")
+            if not isinstance(body, dict):
+                raise ValueError
             u, p = str(body.get("username", "")), str(body.get("password", ""))
         except (ValueError, json.JSONDecodeError):
             return self.json({"error": "Invalid request body"}, 400)
@@ -538,6 +644,18 @@ class Handler(BaseHTTPRequestHandler):
 
     def events(self):
         """Server-Sent Events: run updates and 'new cron result' notices, pushed live."""
+        global SSE_OPEN
+        with SSE_LOCK:
+            if SSE_OPEN >= SSE_MAX:
+                return self.json({"error": "Too many live connections"}, 503)
+            SSE_OPEN += 1
+        try:
+            self._events()
+        finally:
+            with SSE_LOCK:
+                SSE_OPEN -= 1
+
+    def _events(self):
         self.send_response(200)
         self.send_header("Content-Type", "text/event-stream; charset=utf-8")
         self.send_header("Cache-Control", "no-cache, no-transform")
@@ -558,6 +676,75 @@ class Handler(BaseHTTPRequestHandler):
         except (BrokenPipeError, ConnectionResetError, OSError):
             pass
 
+    # ---- automatic tests (Random / Scheduled) and who gets their emails
+    def auto_get(self, parts):
+        if parts == ["api", "notify"]:
+            return self.json(dict(notify.overview(DB_PATH), smtp_ready=bool(ENV.get("SMTP_USER") and ENV.get("SMTP_PASSWORD")),
+                                  default_mail_to=mail_drafts.split_addresses(ENV.get("MAIL_TO", ""))))
+        if len(parts) == 3 and parts[2] in ("scheduled", "random"):
+            return self.json(SCHED.state(parts[2]))
+        if len(parts) == 4 and parts[2] == "round" and parts[3].isdigit():
+            d = SCHED.round_detail(int(parts[3]))
+            return self.json(d) if d else self.json({"error": "Unknown round"}, 404)
+        return self.json({"error": "Not found"}, 404)
+
+    def auto_post(self, parts, body):
+        if parts[1] == "auto":
+            if len(parts) == 4 and parts[3] == "settings" and parts[2] in ("scheduled", "random"):
+                if parts[2] == "scheduled":
+                    SCHED.save_scheduled(body)
+                else:
+                    SCHED.save_random(body)
+                return self.json(SCHED.state(parts[2]))
+            return self.json({"error": "Not found"}, 404)
+        # notify
+        if parts == ["api", "notify", "recipient"]:
+            return self.json(notify.add(DB_PATH, body.get("email"), body.get("name")))
+        if parts == ["api", "notify", "map"]:
+            rid, site = body.get("recipient"), body.get("site")
+            if isinstance(rid, bool) or not isinstance(rid, int) or not isinstance(site, str):
+                raise ValueError("Choose a recipient and a website")
+            return self.json(notify.set_map(DB_PATH, rid, site, body.get("enabled")))
+        if len(parts) >= 4 and parts[2] == "recipient" and parts[3].isdigit():
+            rid = int(parts[3])
+            if len(parts) == 5 and parts[4] == "delete":
+                return self.json(notify.delete(DB_PATH, rid))
+            if len(parts) == 4:
+                return self.json(notify.update(DB_PATH, rid, body.get("enabled") if "enabled" in body else None,
+                                               body.get("name") if "name" in body else None))
+        return self.json({"error": "Not found"}, 404)
+
+    def mail_post(self, action, body):
+        """POST /api/mail/{preview,send,recipients}: the per-site Mail draft page."""
+        table = body.get("site")
+        if table not in BY_TABLE:
+            return self.json({"error": "Unknown website"}, 400)
+        site = BY_TABLE[table]
+        if action == "recipients":
+            return self.json({"recipients": mail_drafts.save_recipients(
+                DB_PATH, table, body.get("recipients") or [])})
+        if action not in ("preview", "send"):
+            return self.json({"error": "Not found"}, 404)
+        row = mail_row(table)
+        d = mail_drafts.clean_fields(site, row, body)
+        if action == "preview":
+            return self.json({"html": mail_drafts.render_html(site, row, d, logo_src=f"/logos/{site['logo']}")})
+        recipients = mail_drafts.clean_recipients(body.get("recipients") or [])
+        if not recipients:
+            raise ValueError("Add at least one recipient")
+        mail_drafts.throttle(table)
+        try:
+            mail_drafts.send(ENV, site, row, d, recipients)
+        except ValueError as e:
+            mail_drafts.log_send(DB_PATH, table, recipients, d["subject"], "failed", str(e), self.user)
+            raise
+        except Exception as e:  # SMTP / network errors: logged, shown to the user
+            msg = f"{type(e).__name__}: {e}"[:300]
+            mail_drafts.log_send(DB_PATH, table, recipients, d["subject"], "failed", msg, self.user)
+            return self.json({"error": f"Mail could not be sent. {msg}"}, 502)
+        mail_drafts.log_send(DB_PATH, table, recipients, d["subject"], "sent", None, self.user)
+        return self.json({"ok": True, "recipients": recipients})
+
     def do_POST(self):
         path = urlparse(self.path).path
         if path == "/login":
@@ -572,9 +759,11 @@ class Handler(BaseHTTPRequestHandler):
             return self.json({"error": "Missing X-Zembo header"}, 403)
         parts = [p for p in urlparse(self.path).path.split("/") if p]
         try:
-            n = int(self.headers.get("Content-Length") or 0)
-            body = json.loads(self.rfile.read(min(n, 4096)) or b"{}")
+            n = max(0, int(self.headers.get("Content-Length") or 0))
+            body = json.loads(self.rfile.read(min(n, 32768 if parts[:2] == ["api", "mail"] else 4096)) or b"{}")
         except (ValueError, json.JSONDecodeError):
+            return self.json({"error": "Invalid request body"}, 400)
+        if not isinstance(body, dict):
             return self.json({"error": "Invalid request body"}, 400)
         try:
             if parts == ["api", "manual", "run"]:
@@ -590,13 +779,23 @@ class Handler(BaseHTTPRequestHandler):
                 if body.get("site") not in BY_TABLE:
                     return self.json({"error": "Unknown website"}, 400)
                 return self.json(diagnose.run(BY_TABLE[body["site"]]))
+            if parts[:2] == ["api", "mail"] and len(parts) == 3:
+                if not MAIL_DRAFT:
+                    return self.json({"error": "Mail draft is turned off"}, 404)
+                return self.mail_post(parts[2], body)
+            if parts[:2] == ["api", "auto"] or parts[:2] == ["api", "notify"]:
+                return self.auto_post(parts, body)
             return self.json({"error": "Not found"}, 404)
         except ValueError as e:
             return self.json({"error": str(e)}, 400)
         except sqlite3.Error as e:
-            return self.json({"error": f"Database error: {e}"}, 500)
-        except (BrokenPipeError, ConnectionResetError):
+            sys.stderr.write(f"[dashboard] POST {path} database error: {e}\n")
+            return self.json({"error": "Database error"}, 500)
+        except (BrokenPipeError, ConnectionResetError, TimeoutError):
             pass
+        except Exception as e:  # a bug must still answer the page, not drop the connection
+            sys.stderr.write(f"[dashboard] POST {path} failed: {type(e).__name__}: {e}\n")
+            return self.json({"error": "The server could not do that. Please try again."}, 500)
 
     def do_GET(self):
         path = urlparse(self.path).path
@@ -633,6 +832,13 @@ class Handler(BaseHTTPRequestHandler):
                 if len(parts) == 4 and parts[1:3] == ["manual", "run"] and parts[3].isdigit():
                     run = RUNNER.get(int(parts[3]))
                     return self.json(run) if run else self.json({"error": "Unknown run"}, 404)
+                if parts[1:2] == ["auto"] or parts[1:2] == ["notify"]:
+                    return self.auto_get(parts)
+                if len(parts) == 3 and parts[1] == "mail":
+                    if not MAIL_DRAFT:
+                        return self.json({"error": "Mail draft is turned off"}, 404)
+                    data = api_mail(parts[2])
+                    return self.json(data) if data else self.json({"error": "Unknown site"}, 404)
                 if len(parts) == 3 and parts[1] == "site":
                     data = api_site(parts[2], q)
                     return self.json(data) if data else self.json({"error": "Unknown site"}, 404)
@@ -646,10 +852,17 @@ class Handler(BaseHTTPRequestHandler):
                     return self.json(data) if data else self.json({"error": "Unknown site"}, 404)
                 return self.json({"error": "Not found"}, 404)
             return self.static(WEB, "/".join(parts))
+        except ValueError as e:     # e.g. a page size that is not a number
+            return self.json({"error": str(e) or "Invalid request"}, 400)
         except sqlite3.Error as e:
-            return self.json({"error": f"Database error: {e}"}, 500)
-        except (BrokenPipeError, ConnectionResetError):
+            sys.stderr.write(f"[dashboard] GET {u.path} database error: {e}\n")
+            return self.json({"error": "Database error"}, 500)
+        except (BrokenPipeError, ConnectionResetError, TimeoutError):
             pass
+        except Exception as e:      # a bug must still answer the page, not drop the connection
+            sys.stderr.write(f"[dashboard] GET {u.path} failed: {type(e).__name__}: {e}\n")
+            if not getattr(self, "_headers_sent", False):
+                return self.json({"error": "The server could not do that. Please try again."}, 500)
 
 
 def main():
@@ -661,13 +874,22 @@ def main():
     Handler.password = ENV.get("DASHBOARD_PASSWORD", "")
     if not Handler.user or not Handler.password:
         sys.exit("DASHBOARD_USER and DASHBOARD_PASSWORD must be set in .env (login is required).")
+    if len(Handler.password) < 10 or Handler.password.lower() in ("change-me", "changeme", "password", "admin"):
+        sys.stderr.write("[dashboard] WARNING: DASHBOARD_PASSWORD is short or a well-known value. "
+                         "Use a long, unique password (10+ characters).\n")
+    # Bind the port first: a second copy started by mistake must fail here, before it can touch the
+    # tests (start-up marks unfinished manual and automatic runs as interrupted).
+    srv = ThreadingHTTPServer((a.host, a.port), Handler)
     global RUNNER
     RUNNER = manual_tests.Runner(
         DB_PATH, HERE, HUB, max_parallel=int(ENV.get("MANUAL_PARALLEL") or 2),
         timeout=int(ENV.get("MANUAL_TIMEOUT") or 120),
         retention_days=int(ENV.get("MANUAL_KEEP_DAYS") or 90))
     manual_tests.watch_new_checks(HUB, DB_PATH)
-    srv = ThreadingHTTPServer((a.host, a.port), Handler)
+    global SCHED
+    SCHED = autotests.Scheduler(DB_PATH, HERE, HUB, env=ENV)
+    if str(ENV.get("AUTO_ENABLED", "true")).strip().lower() not in ("0", "false", "no", "off"):
+        SCHED.start()
     print(f"Dashboard on http://{a.host}:{a.port}  (database: {DB_PATH}"
           f"{'' if DB_PATH.exists() else ', not created yet'})")
     try:

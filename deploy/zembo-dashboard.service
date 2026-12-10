@@ -1,7 +1,10 @@
-# ZEMBO dashboard: always-on web service (reads monitor.db, runs manual tests on request).
+# ZEMBO dashboard: always-on web service (reads monitor.db, runs manual tests on request, and runs the
+# Scheduled and Random automatic tests with their emails: no cron needed for those).
 # Install: README.md, "Deploy on a server": a sed one-liner fills in @APP_DIR@ (the clone, e.g.
 # /home/you/webautomation) and @APP_USER@ (the account that owns it), then copies it to /etc/systemd/system/.
-# Independent of cron: stopping or restarting this service never affects scheduled checks.
+# Independent of cron: stopping or restarting this service never affects cron checks. It does pause the
+# dashboard's own automatic tests: one that falls due while it is stopped runs if it is less than
+# AUTO_GRACE_MIN minutes late, otherwise it is recorded as missed.
 [Unit]
 Description=ZEMBO website monitoring dashboard
 After=network-online.target

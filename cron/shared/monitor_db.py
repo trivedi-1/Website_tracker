@@ -33,6 +33,13 @@ same result fields as above). A script is told it is a manual run by the environ
 variable ZEMBO_MANUAL_RUN=<run id>; save() then fills that row instead of adding a
 cron-history row, so uptime numbers are never affected by manual tests.
 
+Automatic tests (Scheduled / Random, run by dashboard/autotests.py) add more tables, all created
+here with CREATE TABLE IF NOT EXISTS: auto_settings, auto_rounds, auto_runs, random_plan,
+notify_recipients and notify_map. Those rounds run the normal scripts WITHOUT the manual variable,
+so their results go to the 9 site tables like cron rows. The dashboard sets ZEMBO_AUTO_RUN=<auto_runs
+id>; save() then also fills that auto_runs row (result, site row id, email status). A failure while
+doing so is logged and never stops the monitor.
+
 Run directly to set up / check the database and print row counts:
   python3 monitor_db.py
 """
@@ -72,6 +79,29 @@ FIELDS = ["checked_at", "url", "status", "homepage_ok", "http_code", "http_reaso
 
 MANUAL_TABLE = "manual_runs"
 MANUAL_ENV = "ZEMBO_MANUAL_RUN"
+AUTO_ENV = "ZEMBO_AUTO_RUN"   # set by the dashboard's scheduler: the auto_runs row to fill in
+
+# Automatic tests (dashboard Scheduled / Random pages) and who gets their emails. All additive.
+AUTO_DDL = [
+    "CREATE TABLE IF NOT EXISTS auto_settings (key TEXT PRIMARY KEY, value TEXT NOT NULL)",
+    # one row per round (= one history entry); UNIQUE claims a slot exactly once
+    "CREATE TABLE IF NOT EXISTS auto_rounds (id INTEGER PRIMARY KEY AUTOINCREMENT, kind TEXT NOT NULL, "
+    "slot TEXT NOT NULL, planned_for TEXT NOT NULL, status TEXT NOT NULL, started_at TEXT, "
+    "finished_at TEXT, total INTEGER, passed INTEGER, failed INTEGER, note TEXT, "
+    "UNIQUE (kind, slot, planned_for))",
+    # one row per website in a round
+    "CREATE TABLE IF NOT EXISTS auto_runs (id INTEGER PRIMARY KEY AUTOINCREMENT, round_id INTEGER NOT NULL, "
+    "site TEXT NOT NULL, status TEXT NOT NULL, step TEXT, started_at TEXT, finished_at TEXT, "
+    "exit_code INTEGER, result_status TEXT, http_code INTEGER, response_ms INTEGER, check2_ok INTEGER, "
+    "error TEXT, email_status TEXT, email_to TEXT, site_row_id INTEGER)",
+    "CREATE INDEX IF NOT EXISTS idx_auto_runs_round ON auto_runs(round_id)",
+    "CREATE TABLE IF NOT EXISTS random_plan (id INTEGER PRIMARY KEY AUTOINCREMENT, window_start TEXT NOT NULL, "
+    "window_end TEXT NOT NULL, planned_for TEXT NOT NULL, state TEXT NOT NULL, round_id INTEGER)",
+    "CREATE TABLE IF NOT EXISTS notify_recipients (id INTEGER PRIMARY KEY AUTOINCREMENT, "
+    "email TEXT NOT NULL UNIQUE, name TEXT, enabled INTEGER NOT NULL DEFAULT 1, created_at TEXT)",
+    "CREATE TABLE IF NOT EXISTS notify_map (recipient_id INTEGER NOT NULL, site TEXT NOT NULL, "
+    "enabled INTEGER NOT NULL DEFAULT 1, PRIMARY KEY (recipient_id, site))",
+]
 MANUAL_DDL = """
     id            INTEGER PRIMARY KEY AUTOINCREMENT,
     site          TEXT    NOT NULL,
@@ -137,6 +167,15 @@ def connect(path=None):
             con.execute(f"CREATE INDEX IF NOT EXISTS idx_{t}_checked_at ON {t}(checked_at)")
         con.execute(f"CREATE TABLE IF NOT EXISTS {MANUAL_TABLE} ({MANUAL_DDL})")
         con.execute(f"CREATE INDEX IF NOT EXISTS idx_{MANUAL_TABLE}_site ON {MANUAL_TABLE}(site, id)")
+        # dashboard "Mail draft" page: saved recipients per site and a log of mails sent by hand
+        con.execute("CREATE TABLE IF NOT EXISTS mail_recipients ("
+                    "site TEXT NOT NULL, email TEXT NOT NULL, added_at TEXT, PRIMARY KEY (site, email))")
+        con.execute("CREATE TABLE IF NOT EXISTS mail_log (id INTEGER PRIMARY KEY AUTOINCREMENT, "
+                    "site TEXT NOT NULL, sent_at TEXT NOT NULL, recipients TEXT, subject TEXT, "
+                    "status TEXT, error TEXT, sent_by TEXT)")
+        con.execute("CREATE INDEX IF NOT EXISTS idx_mail_log_site ON mail_log(site, id)")
+        for ddl in AUTO_DDL:
+            con.execute(ddl)
     return con
 
 
@@ -150,9 +189,20 @@ def save(table, record, path=None):
     con = connect(path)
     try:
         with con:
-            con.execute(f"INSERT INTO {table} ({', '.join(FIELDS)}) VALUES "
-                        f"({', '.join('?' * len(FIELDS))})",
-                        [record.get(f) for f in FIELDS])
+            cur = con.execute(f"INSERT INTO {table} ({', '.join(FIELDS)}) VALUES "
+                              f"({', '.join('?' * len(FIELDS))})",
+                              [record.get(f) for f in FIELDS])
+            auto_id = os.environ.get(AUTO_ENV)
+            if auto_id and auto_id.isdigit():  # started by the scheduler: tell its auto_runs row
+                try:
+                    con.execute("UPDATE auto_runs SET result_status=?, http_code=?, response_ms=?, "
+                                "check2_ok=?, error=?, email_status=?, email_to=?, site_row_id=? "
+                                "WHERE id=? AND site=?",
+                                (record.get("status"), record.get("http_code"), record.get("response_ms"),
+                                 record.get("check2_ok"), record.get("error"), record.get("email_status"),
+                                 record.get("email_to"), cur.lastrowid, int(auto_id), table))
+                except sqlite3.Error as e:  # never let this stop the monitor
+                    log.error("auto_runs update failed: %s", e)
     finally:
         con.close()
 

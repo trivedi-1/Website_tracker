@@ -4,15 +4,16 @@ Monitors 9 websites with a two-step check, emails the result, stores every check
 and shows everything on a login-protected dashboard. Python 3 standard library only: there is
 nothing to `pip install`.
 
-Three independent parts share one codebase and one database file (`monitor.db`):
+Four independent parts share one codebase and one database file (`monitor.db`):
 
 | Part | What it is | How it runs |
 |---|---|---|
 | **Cron monitoring** | The 9 `cron/monitors/*_monitor.py` scripts: Test 1 (homepage HTTP 200) + Test 2 (login API or page content), one retry each, email, save a row. | `cron`, scheduled by the server admin (see Scheduling) |
 | **Dashboard service** | `dashboard/dashboard.py` serves the web app (`dashboard/web/`) and a JSON API. Read-only on monitoring data. | `systemd` service, always on (`deploy/zembo-dashboard.service`) |
+| **Automatic tests** | **Scheduled test** (every day at 09:00, 15:00 and 21:00 IST, editable) and **Random test** (N tests at random times in every Y hours, editable). Each round tests all 9 websites with the same scripts, then emails each website's recipients. Recipients are managed on the **Email recipients** page. | Runs **inside the dashboard service** (a background thread): no cron needed |
 | **Manual testing** | "Run test now" / "Test all websites" in the dashboard. Runs the **same scripts** on demand and shows live progress and the result. | Started by the dashboard, one short-lived process per test (`dashboard/manual_tests.py`) |
 
-They are independent: stopping the dashboard does not stop cron or its emails; a manual test
+They are independent: stopping the dashboard does not stop cron or its emails (but it does pause the automatic tests, which live in the dashboard); a manual test
 never sends an email, never adds a row to the cron history (so it never changes uptime), and
 uses no cron lock (so it can never make a scheduled run skip).
 
@@ -61,6 +62,10 @@ sudo systemctl daemon-reload && sudo systemctl enable --now zembo-dashboard
 
 `monitor.db` and `logs/` are created automatically on first start.
 
+**Time zone (recommended, once):** `sudo timedatectl set-timezone Asia/Kolkata`. The database, the logs and cron use the machine's clock, so IST keeps them readable for the team. The dashboard also works on a UTC server: it reads the server's UTC offset and shows every time in each person's own time zone; only the data explorer table shows the stored server time, and says so under its title when that differs from the browser.
+
+**Before you commit new work** (if you copy this tree by git): the dashboard imports `dashboard/autotests.py`, `dashboard/notify.py` and `dashboard/mail_drafts.py`. They are new files, so they must be added (`git add`), otherwise the service stops at start with `ModuleNotFoundError`.
+
 **Deploying later changes** (nothing else is needed):
 
 ```bash
@@ -83,20 +88,26 @@ only appear when the stream closes:
 location / {
     proxy_pass http://127.0.0.1:8080;
     proxy_set_header Host $host;
+    proxy_set_header X-Forwarded-For $remote_addr;      # the real visitor: failed-login lockout is per visitor
+    proxy_set_header X-Forwarded-Proto $scheme;         # makes the session cookie Secure over HTTPS
 }
 location = /api/events {            # live updates (Server-Sent Events)
     proxy_pass http://127.0.0.1:8080;
     proxy_http_version 1.1;
     proxy_set_header Connection "";
+    proxy_set_header X-Forwarded-For $remote_addr;
+    proxy_set_header X-Forwarded-Proto $scheme;
     proxy_buffering off;
     proxy_read_timeout 1h;
 }
 ```
 
-Requirements: `python3` (developed and tested on 3.12), `systemd`, and `cron` for the monitor scripts. Outgoing HTTPS to the
+Requirements: `python3` (developed and tested on 3.12; a scan found no syntax or library call newer than Python 3.8 and the SQL needs SQLite 3.7+, but it has only been run on 3.12), `systemd`, and `cron` for the monitor scripts (optional if you use the automatic tests in the dashboard). Outgoing HTTPS to the
 monitored sites and SMTP access for the emails.
 
 ## Scheduling (for the server admin)
+
+**Either** use the dashboard's Scheduled and Random tests (no cron lines), **or** schedule the scripts with cron as below. Do not do both: every website would be tested twice.
 
 The 9 monitor scripts are ready to be scheduled as they are. Each one is a plain command, with no
 arguments needed; the schedule and any locking are the admin's choice:
@@ -143,12 +154,29 @@ Exit codes of a monitor script: 0 = online, 1 = offline, 2 = email failed.
 
 See `docs/MONITORING_DOCS.md` for the details.
 
+## Automatic tests (Scheduled, Random) and Email recipients
+Three pages in the top bar of the dashboard:
+
+* **Scheduled test** (`#/scheduled`): three daily slots (Morning 09:00, Afternoon 15:00, Night 21:00 IST). Change a time, switch a slot on or off, or switch the whole schedule off, then **Save schedule**. **Reset** fills the defaults back in. The page shows the scheduler status, the next execution, the last execution and the history; open a history row to see each website's result and whether its email was sent.
+* **Random test** (`#/random`): switch on, then choose "N tests in every Y hours". Y-hour windows run back to back; N random times are drawn in each window (at least 60 s apart). Saving new settings re-plans from now; finished history is kept. Off means nothing is planned.
+* **Email recipients** (`#/admin/email`): add or remove addresses, switch an address on or off, and tick which websites (the clients) each address is emailed about. A website nobody is ticked for is tested but sends no email. The first start imports `MAIL_TO` from `.env` once as the default recipient for all 9 websites. Emails use the `.env` SMTP account.
+
+How a round works: it tests the 9 websites (3 at a time) with the **same** `cron/monitors/*_monitor.py` scripts, passing `--email` and that website's recipients, so each website gets its own email and the result is saved in its normal table (it counts in uptime, like a cron row). A manual test never sends an email. Each round and each website's result are kept in `auto_rounds` and `auto_runs`; the settings, plan and recipients in `auto_settings`, `random_plan`, `notify_recipients` and `notify_map`.
+
+Safety: a slot or random time is claimed in the database before it runs (`UNIQUE(kind, slot, planned_for)`), so it can never run twice, even after a restart. A round never overlaps another of the same kind (the second is recorded as *Skipped*), and a website that is already being tested is skipped. If the service was stopped and a test is more than `AUTO_GRACE_MIN` minutes late it is recorded as *Missed* and not run; a round cut off by a restart is marked *Interrupted* and is not repeated. **Do not also schedule the 9 scripts with cron**, or every website is tested twice.
+
+## Mail draft (switched off)
+The hand-written mail page is switched off (`MAIL_DRAFT_ENABLED=false`, the default); its code and stored data are kept and `MAIL_DRAFT_ENABLED=true` brings it back. On a site's page, **Draft mail** opens `#/mail/<site>`: a form (recipients, subject, a message to the reader, headline, summary) beside a live preview of the status email built from the site's latest check. Recipients can be saved per website (**Save for this site**); **Send mail** (click twice within 8 seconds to confirm) sends over the same SMTP settings as the monitor scripts and is recorded under "Sent from the dashboard". Hand-sent mails are stored in the `mail_recipients` and `mail_log` tables and never count in uptime. The scheduled emails from the 9 scripts are unchanged.
+
 ## Security notes
 
 * `.env` holds the SMTP password and the dashboard login: it is git-ignored, keep it that way.
 * The dashboard has a glass sign-in page (`/login`, same ZEMBO theme, light/dark). Login sets a signed `HttpOnly` session cookie (12 h, or 30 days with "keep me signed in"); sessions reset when the dashboard restarts. HTTP Basic (`curl -u user:pass`) still works for scripts. Serve it over HTTPS (nginx example included; the cookie gets `Secure` when nginx sends `X-Forwarded-Proto: https`).
-* The only write action is "run a test": it accepts only websites from `sites.py` (never a
-  typed URL) and requires a custom `X-Zembo` header, which blocks cross-site requests.
+* The only write actions are running a test and changing the automatic-test and email-recipient settings. Tests accept only websites from `sites.py` (never a typed URL), and every change requires a custom `X-Zembo` header, which blocks cross-site requests.
+* Wrong passwords: 5 failures from one visitor within 5 minutes block that visitor for 5 minutes. The block never affects someone who is already signed in. Behind nginx the visitor is identified by the `X-Forwarded-For` header (the example above sets it); the dashboard only trusts that header when the request comes from the same machine.
+* Every page is sent with `X-Frame-Options`, `Content-Security-Policy` (only this server's own scripts, styles and images), `Referrer-Policy: no-referrer` and `nosniff`; over HTTPS also `Strict-Transport-Security`. The Python version is not announced. A connection that sends nothing for 30 s is dropped, and at most 60 live-update streams are open at once.
+* CSV downloads prefix any cell starting with `=`, `+`, `-` or `@` with `'`, so text sent by a monitored website cannot run as a spreadsheet formula.
+* At startup the dashboard warns (it still starts) if `DASHBOARD_PASSWORD` is shorter than 10 characters or a well-known value. `monitor.db` lists the email recipients: keep the project folder readable only by the service user (`chmod 700`).
 
 ## Handover status
 
@@ -176,6 +204,7 @@ Tested (on a copy of the database, real websites, a real browser):
 4. HTTPS in front of the dashboard, and the live-update stream not buffered (see the nginx snippet).
 
 **Known limits**
+* Time zones: the database stores the server's local clock. Every page reads it using the server's UTC offset (sent in the `X-Server-UTC-Offset` header), so "ago" and the times are right even with a UTC server and people in IST (checked). The Scheduled test, Random test and Email recipients pages always show India time. The data explorer shows the stored values as they are and says "times are server time (UTC+00:00)" when the server's clock differs from the browser's. Only a change of daylight-saving time between a row and now could shift an old row by an hour; India and UTC have none.
 * Nothing alerts anyone if the whole server or cron stops; an external heartbeat could be added later.
 * Manual results are stored separately. The newest check, scheduled or manual, sets a website's current status and appears in its history squares; uptime, averages, the chart and outages count scheduled checks only.
 * The first run of `monitor_db.py` on an existing database switches it to WAL mode (extra `-wal`/`-shm` files appear next to it).
