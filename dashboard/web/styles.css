@@ -262,8 +262,9 @@ td .chip{font-size:12px;padding:3px 9px 3px 7px}
 /* loading / error */
 .skel{border-radius:12px;background:linear-gradient(90deg,var(--pitch-2) 0%,var(--pitch-3) 50%,var(--pitch-2) 100%);background-size:200% 100%;animation:sh 1.3s linear infinite}
 @keyframes sh{to{background-position:-200% 0}}
-.notice{padding:16px 18px;border-radius:12px;border:1px solid rgba(255,93,93,.45);background:rgba(255,93,93,.08);color:#ffd0d0;margin-bottom:18px}
-.notice b{color:#fff}
+.notice{padding:16px 18px;border-radius:12px;border:1px solid rgba(200,35,26,.4);background:rgba(200,35,26,.07);color:#7a1d17;margin-bottom:18px}
+.notice b{color:#5c100c}
+[data-theme="dark"] .notice b{color:#fff}
 
 /* ---------- responsive ---------- */
 @media (max-width:1280px){
@@ -1362,6 +1363,18 @@ html .btn,html[data-theme] .btn,html[data-theme] .btn.gold,html[data-theme] main
 .matrix .mx-acts{display:inline-flex;gap:4px}
 .matrix tr.org-row td{text-align:left;background:var(--pitch-1);font:600 13px var(--text);color:var(--muted);padding:8px 14px}
 .matrix input[type=checkbox]{width:18px;height:18px;accent-color:#237ABF;cursor:pointer}
+/* Website names (first column) stay pinned while the recipient columns scroll sideways. Pinned cells need a solid
+   background so the ticks do not show through, and separate borders so the row lines move with the cell. */
+.matrix{border-collapse:separate;border-spacing:0}
+.matrix thead th:first-child,.matrix tbody tr:not(.org-row) td:first-child{position:sticky;left:0;min-width:150px;max-width:230px;white-space:normal;overflow-wrap:anywhere}
+.matrix thead th:first-child{z-index:4}
+.matrix tbody tr:not(.org-row) td:first-child{z-index:2;background:var(--pitch-2)}
+.matrix .org-name{position:sticky;left:14px;display:inline-block}
+.table-wrap.scrolled .matrix thead th:first-child,.table-wrap.scrolled .matrix tbody tr:not(.org-row) td:first-child{box-shadow:8px 0 10px -8px rgba(15,27,45,.32)}
+[data-theme="dark"] .matrix tbody tr:not(.org-row) td:first-child{background:#1d2938}
+[data-theme="dark"] .matrix tbody tr:not(.org-row):hover td:first-child{background:#25354a}
+[data-theme="dark"] .table-wrap.scrolled .matrix thead th:first-child,[data-theme="dark"] .table-wrap.scrolled .matrix tbody tr:not(.org-row) td:first-child{box-shadow:8px 0 10px -8px rgba(0,0,0,.75)}
+@media (max-width:640px){.matrix thead th:first-child,.matrix tbody tr:not(.org-row) td:first-child{min-width:104px;max-width:132px;font-size:13px}}
 @media (max-width:960px){.auto-grid{grid-template-columns:1fr}.add-form{grid-template-columns:1fr}.add-form .btn{width:100%;justify-content:center}.field-row{grid-template-columns:1fr 1fr}}
 @media (max-width:520px){.slot-row{grid-template-columns:1fr auto;}.slot-row .slot-name{grid-column:1/-1}.run-list li>b{min-width:0;flex-basis:100%}}
 /* six links in the top bar: on phones they wrap into two rows of three */

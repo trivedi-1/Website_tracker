@@ -1239,6 +1239,9 @@ async function showAdminEmail() {
     const $ = id => document.getElementById(id);
     const orgs = [...new Set(d.sites.map(s => s.org))];
     const rs = d.recipients;
+    /* every change redraws the page: keep the keyboard focus and how far the wide tables were scrolled sideways */
+    const fk = focusKey(main), sx = {};
+    main.querySelectorAll(".table-wrap").forEach(w => { sx[w.querySelector("table")?.className] = w.scrollLeft; });
     main.innerHTML = `
       <header class="page-head"><div><h1>Email recipients</h1>
         <p class="lede">Choose who receives the email after every Scheduled and Random test, website by website. Mail is sent with the SMTP account in the server's .env file.</p></div></header>
@@ -1266,12 +1269,16 @@ async function showAdminEmail() {
         <div class="panel-head"><div><h3>Who receives which website</h3><p>Tick the websites each recipient should be emailed about. Websites are the clients.</p></div></div>
         <div class="table-wrap"><table class="matrix"><thead><tr><th>Website</th>${rs.map(r => `<th class="${r.enabled ? "" : "off"}" title="${esc(r.email)}"><span class="mx-mail">${esc(r.email)}</span>
           <span class="mx-acts"><button type="button" class="link-btn" data-all="${r.id}:1">All</button><button type="button" class="link-btn" data-all="${r.id}:0">None</button></span></th>`).join("")}<th>Gets email</th></tr></thead><tbody>
-        ${orgs.map(o => `<tr class="org-row"><td colspan="${rs.length + 2}">${esc(o)}</td></tr>` + d.sites.filter(s => s.org === o).map(s => `
+        ${orgs.map(o => `<tr class="org-row"><td colspan="${rs.length + 2}"><span class="org-name">${esc(o)}</span></td></tr>` + d.sites.filter(s => s.org === o).map(s => `
           <tr><td>${esc(s.name)}</td>${rs.map(r => `<td class="${r.enabled ? "" : "off"}"><input type="checkbox" data-map="${r.id}:${s.table}" ${r.sites[s.table] ? "checked" : ""} aria-label="${esc(r.email)} receives ${esc(s.name)}"></td>`).join("")}
           <td>${s.recipients.length ? `<span class="tag ok">${s.recipients.length}</span>` : `<span class="tag warn">Nobody</span>`}</td></tr>`).join("")).join("")}
         </tbody></table></div></section>` : ""}`;
     bindAdmin();
+    main.querySelectorAll(".table-wrap").forEach(w => { const x = sx[w.querySelector("table")?.className]; if (x) w.scrollLeft = x; });
+    const grid = main.querySelector(".matrix")?.closest(".table-wrap");   /* names column: shadow only while content slides under it */
+    if (grid) { const edge = () => grid.classList.toggle("scrolled", grid.scrollLeft > 2); grid.addEventListener("scroll", edge, { passive: true }); edge(); }
     $("nEmail").value = typed.email; $("nName").value = typed.name;
+    restoreFocus(main, fk);
     rs.forEach(r => bindSwitch("rc-" + r.id, on => act(`/api/notify/recipient/${r.id}`, { enabled: on })));
   };
   /* one change at a time, in click order, so a slow reply can never overwrite a newer one */
