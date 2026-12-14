@@ -281,7 +281,7 @@ class Scheduler:
                 "note": None if self.started else "The scheduler is switched off (AUTO_ENABLED=false in .env)."}
 
     # ---- rounds
-    def _claim(self, kind, slot, planned, status, note=None):
+    def _claim(self, kind, slot, planned, status, note=None, total=len(SITES)):
         """Insert the round, or None when this (kind, slot, planned_for) already exists."""
         now = fmt(self.clock())
         done = status != "running"
@@ -294,7 +294,7 @@ class Scheduler:
                 "INSERT OR IGNORE INTO auto_rounds(kind,slot,planned_for,status,started_at,finished_at,total,passed,failed,note) "
                 "VALUES (?,?,?,?,?,?,?,?,?,?)",
                 (kind, slot, planned, status, None if status in ("skipped", "missed") else now,
-                 now if done else None, 0 if done else len(SITES), 0 if done else None,
+                 now if done else None, 0 if done else total, 0 if done else None,
                  0 if done else None, note))
             return cur.lastrowid if cur.rowcount == 1 else None
 
@@ -308,7 +308,14 @@ class Scheduler:
             if rid:
                 self._publish(kind, rid)
             return rid
-        rid = self._claim(kind, slot, planned, "running")
+        off = monitor_db.paused_sites(self.db_path)
+        sites = [s for s in SITES if s["table"] not in off]
+        if not sites:
+            rid = self._claim(kind, slot, planned, "skipped", "Testing is switched off for every website.")
+            if rid:
+                self._publish(kind, rid)
+            return rid
+        rid = self._claim(kind, slot, planned, "running", total=len(sites))
         if rid is None:
             return None
         with self.lock:
@@ -316,7 +323,7 @@ class Scheduler:
         try:
             with self._db() as con:
                 run_ids = [(con.execute("INSERT INTO auto_runs(round_id,site,status,step) VALUES (?,?,'queued','queued')",
-                                        (rid, s["table"])).lastrowid, s["table"]) for s in SITES]
+                                        (rid, s["table"])).lastrowid, s["table"]) for s in sites]
             threading.Thread(target=self._round, args=(kind, rid, run_ids), name=f"round-{rid}", daemon=True).start()
         except Exception as e:   # never leave this engine blocked behind a round that never started
             with self.lock:
@@ -365,6 +372,10 @@ class Scheduler:
 
     def _run_site(self, kind, rid, run_id, site):
         with self.slots:  # at most AUTO_PARALLEL scripts at the same time
+            if monitor_db.testing_off(site, self.db_path):   # switched off while the round was running
+                self._update_run(kind, rid, run_id, status="skipped", step="done", finished_at=fmt(self.clock()),
+                                 error="Testing is switched off for this website.")
+                return
             with self.lock:
                 if site in self.inflight:
                     taken = True

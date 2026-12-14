@@ -101,6 +101,8 @@ AUTO_DDL = [
     "email TEXT NOT NULL UNIQUE, name TEXT, enabled INTEGER NOT NULL DEFAULT 1, created_at TEXT)",
     "CREATE TABLE IF NOT EXISTS notify_map (recipient_id INTEGER NOT NULL, site TEXT NOT NULL, "
     "enabled INTEGER NOT NULL DEFAULT 1, PRIMARY KEY (recipient_id, site))",
+    # websites whose testing is switched off on the dashboard: a row here means "do not test"
+    "CREATE TABLE IF NOT EXISTS site_paused (site TEXT PRIMARY KEY, paused_at TEXT NOT NULL, paused_by TEXT)",
 ]
 MANUAL_DDL = """
     id            INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -201,6 +203,46 @@ def connect(path=None):
         for ddl in AUTO_DDL:
             con.execute(ddl)
     return con
+
+
+def paused_sites(path=None):
+    """Tables of the websites whose testing is switched off on the dashboard."""
+    path = Path(path or DB_PATH)
+    if not path.exists():
+        return set()
+    con = sqlite3.connect(path, timeout=30)
+    try:
+        return {r[0] for r in con.execute("SELECT site FROM site_paused")}
+    except sqlite3.OperationalError as e:
+        if "no such table" in str(e):   # a database from before the switch existed
+            return set()
+        raise
+    finally:
+        con.close()
+
+
+def testing_off(table, path=None):
+    """For the monitor scripts: a database problem must never stop a check, so it counts as "on"."""
+    try:
+        return table in paused_sites(path)
+    except sqlite3.Error as e:
+        log.error("Could not read the testing switch: %s", e)
+        return False
+
+
+def set_testing(table, on, user="", path=None):
+    if table not in TABLES:
+        raise ValueError("Unknown website")
+    con = connect(path)
+    try:
+        with con:
+            if on:
+                con.execute("DELETE FROM site_paused WHERE site=?", (table,))
+            else:
+                con.execute("INSERT OR REPLACE INTO site_paused(site, paused_at, paused_by) "
+                            "VALUES (?, datetime('now', 'localtime'), ?)", (table, user[:60]))
+    finally:
+        con.close()
 
 
 def save(table, record, path=None):

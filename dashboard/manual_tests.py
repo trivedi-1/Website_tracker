@@ -151,6 +151,8 @@ class Runner:
         info = BY_TABLE.get(site)
         if not info:
             raise ValueError("Unknown website")
+        if site in monitor_db.paused_sites(self.db_path):
+            raise ValueError("Testing is switched off for this website. Switch it on first.")
         script = self.base / "cron" / "monitors" / info["script"]
         if not script.is_file():
             raise ValueError(f"Monitor script missing: {info['script']}")
@@ -171,11 +173,19 @@ class Runner:
         return run, True
 
     def start_all(self, user=""):
-        return [self.start(s["table"], user) for s in SITES]
+        off = monitor_db.paused_sites(self.db_path)
+        on = [s["table"] for s in SITES if s["table"] not in off]
+        if not on:
+            raise ValueError("Testing is switched off for every website.")
+        return [self.start(t, user) for t in on]
 
     # ---- one run, in its own thread
     def _execute(self, run_id, site, script):
         with self.slots:  # at most MAX_PARALLEL tests at the same time; the rest stay "queued"
+            if monitor_db.testing_off(site, self.db_path):   # switched off while it waited
+                self._update(run_id, status="interrupted", step="done", finished_at=now(),
+                             error="Testing was switched off before this test started.")
+                return
             self._update(run_id, status="running", step="starting", started_at=now())
             tail, killed, proc, timer = deque(maxlen=8), threading.Event(), None, None
             try:

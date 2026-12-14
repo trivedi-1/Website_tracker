@@ -160,6 +160,12 @@ Exit codes of a monitor script: 0 = online, 1 = offline, 2 = email failed.
 
 See `docs/MONITORING_DOCS.md` for the details.
 
+## Switching a website's testing off
+
+Each site page has a **Testing on/off** switch. While it is off, that website is skipped by manual, scheduled,
+random and cron checks, no email is sent for it, and it shows as "Testing off" without counting as online or down.
+Its history is kept. Switch it back on to test it again. Restart the dashboard once after updating to this version.
+
 ## Automatic tests (Scheduled, Random) and Email recipients
 Three pages in the top bar of the dashboard:
 

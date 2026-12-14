@@ -52,7 +52,7 @@ function dur(s) {
 /* risk colour for a figure: r-ok (green), r-warn (amber), r-bad (red), "" when no data */
 const riskUp = p => p == null ? "" : p >= 99 ? "r-ok" : p >= 95 ? "r-warn" : "r-bad";
 const riskMs = (ms, slow) => ms == null ? "" : ms < slow * 0.66 ? "r-ok" : ms < slow ? "r-warn" : "r-bad";
-const STATE_LABEL = { online: "Online", slow: "Attention", down: "Down", nodata: "No data" };
+const STATE_LABEL = { online: "Online", slow: "Attention", down: "Down", nodata: "No data", paused: "Testing off" };
 const chip = (state, cls = "") => `<span class="chip ${state} ${cls}">${STATE_LABEL[state] || state}</span>`;
 const logo = (s, cls = "") => `<span class="logo ${cls}" data-bg="${esc(s.logo_bg)}"><img src="/logos/${esc(s.logo)}" alt="" loading="lazy"></span>`;
 function ballsHTML(list, n, cls = "") {
@@ -169,7 +169,8 @@ function overviewCheck2(s) {
 
 function renderOverview(quiet) {
   const list = sites();
-  const withData = list.filter(s => s.state !== "nodata");
+  const live = list.filter(s => s.state !== "paused"), off = list.length - live.length;
+  const withData = live.filter(s => s.state !== "nodata");
   const down = list.filter(s => s.state === "down"), slow = list.filter(s => s.state === "slow" || (s.state !== "down" && manualFailed(s)));
   const up = withData.length - down.length;
   const dayChecks = withData.reduce((a, s) => a + s.day.checks, 0);
@@ -180,13 +181,14 @@ function renderOverview(quiet) {
   const fk = quiet ? focusKey(main) : null;
 
   let headline;
-  if (!withData.length) headline = `No checks recorded yet`;
+  if (!live.length) headline = `Testing is off for every website`;
+  else if (!withData.length) headline = `No checks recorded yet`;
   else if (down.length) headline = `<span class="bad">${down.length} ${down.length === 1 ? "website is" : "websites are"} down</span>`;
   else if (slow.length) headline = `All up, <span class="warn">${slow.length} need${slow.length === 1 ? "s" : ""} attention</span>`;
   else headline = `<span class="ok">All systems online</span>`;
 
   const rows = list.map((s, i) => `
-    <a class="board-row" data-t="${s.table}" href="#/site/${s.table}" data-i="${i}" aria-label="${esc(s.name)}: ${STATE_LABEL[s.state]}. Open site page">
+    <a class="board-row${s.state === "paused" ? " paused" : ""}" data-t="${s.table}" href="#/site/${s.table}" data-i="${i}" aria-label="${esc(s.name)}: ${STATE_LABEL[s.state]}. Open site page">
       ${logo(s)}
       <div class="site-cell"><b>${esc(s.name)}</b><span>${esc(s.url)}</span>${overviewCheck2(s)}<span class="chk2 man" data-man="${s.table}">${esc(manualLineText(s.table))}</span></div>
       <div class="st">${statusCell(s)}</div>
@@ -200,13 +202,13 @@ function renderOverview(quiet) {
     <div class="${S.firstPaint && !quiet ? "flip" : ""}">
       <header class="page-head">
         <div><h1>${headline}</h1>
-          <p class="lede">${withData.length ? `${up} of ${list.length} websites passing · last check ${latest ? `${hhmm(latest)} (${ago(latest)})` : "—"}` : `Run any *_monitor.py script and its results appear here.`}</p></div>
-        <div class="btn-row"><button type="button" class="btn gold" id="testAll">Test all websites</button>${down.slice(0, 3).map(x => `<button type="button" class="btn why-btn" data-why="${x.table}" aria-label="Find out why ${esc(x.name)} is down">${down.length > 1 ? `Why is ${esc(x.name)} down?` : "Find out why"}</button>`).join("")}</div>
+          <p class="lede">${withData.length ? `${up} of ${live.length} websites passing · last check ${latest ? `${hhmm(latest)} (${ago(latest)})` : "—"}${off ? ` · testing is off for ${off}` : ""}` : `Run any *_monitor.py script and its results appear here.`}</p></div>
+        <div class="btn-row"><button type="button" class="btn gold" id="testAll" ${live.length ? "" : "disabled"}>Test all websites</button>${down.slice(0, 3).map(x => `<button type="button" class="btn why-btn" data-why="${x.table}" aria-label="Find out why ${esc(x.name)} is down">${down.length > 1 ? `Why is ${esc(x.name)} down?` : "Find out why"}</button>`).join("")}</div>
       </header>
       <div id="manualBanner" aria-live="polite"></div>
       ${S.overview.db_exists ? "" : `<div class="notice"><b>monitor.db not found.</b> It's created automatically the first time a monitor script runs.</div>`}
       <section class="plates" aria-label="Summary">
-        <div class="plate ${down.length ? "r-bad" : slow.length ? "r-warn" : withData.length ? "r-ok" : ""}" data-i="0"><span>Online now</span><b>${up}<small>/ ${list.length}</small></b><em>${down.length + slow.length ? `${down.length + slow.length} ${down.length + slow.length === 1 ? "site needs" : "sites need"} attention` : "Nothing needs attention"}</em></div>
+        <div class="plate ${down.length ? "r-bad" : slow.length ? "r-warn" : withData.length ? "r-ok" : ""}" data-i="0"><span>Online now</span><b>${up}<small>/ ${live.length}</small></b><em>${down.length + slow.length ? `${down.length + slow.length} ${down.length + slow.length === 1 ? "site needs" : "sites need"} attention` : "Nothing needs attention"}</em></div>
         <div class="plate ${dayChecks ? riskUp(100 * dayUp / dayChecks) : ""}" data-i="1"><span>Uptime, last 24 h</span><b>${dayChecks ? fmtPct(100 * dayUp / dayChecks) : "—"}<small>${dayChecks ? "%" : ""}</small></b><em>${dayChecks ? `${dayChecks.toLocaleString("en-IN")} ${dayChecks === 1 ? "check" : "checks"} across all sites · scheduled and manual` : "No checks yet"}</em></div>
         <div class="plate ${riskMs(avg, S.overview.slow_ms)}" data-i="2"><span>Average response</span><b>${fmtMs(avg)}<small>${avg != null ? "ms" : ""}</small></b><em>Mean of each site's 24 h average</em></div>
         <div class="plate ${down.length ? "alert r-bad" : "r-ok"}" data-i="3"><span>Down right now</span><b>${down.length}</b><em>${down.length ? esc(down.map(s => s.name).join(", ")) : "No open outages"}</em></div>
@@ -318,6 +320,7 @@ async function renderSite(s, quiet) {
   try { d = await api(`/api/site/${s.table}?range=${S.range}`); setLive(true, `Updated ${hhmm(d.generated_at)} · every 60 s`); }
   catch (e) { setLive(false, "Retrying in 60 s"); if (!quiet) slide.innerHTML = errorBox(e); return; }
   if (sites()[S.siteIndex].table !== s.table) return; // user already moved on
+  if (s.state !== d.state && (s.state === "paused" || d.state === "paused")) s.state = d.state; // switched elsewhere
   const k = d.kpi || {}, last = d.last;
   const checkText = s.check === "login"
     ? "Homepage must return HTTP 200 and the login API must reject an unregistered email with the expected message."
@@ -345,6 +348,7 @@ async function renderSite(s, quiet) {
         <p class="u-font-size-14px-max-width-70ch lede">${checkText}</p>
       </div>
       <div class="hero-side">${siteSwitch()}${chip(effState(s), "xl")}
+        <div class="sw-row test-switch">${switchHTML("siteTesting", s.state !== "paused", "Test this website")}<label for="siteTesting">Testing is <b>${s.state === "paused" ? "off" : "on"}</b></label></div>
         ${S.overview?.features?.mail_draft ? `<a class="btn" href="#/mail/${s.table}" title="Write, preview and send a status email for ${esc(s.name)}">${icon("mail")}Draft mail</a>` : ""}
         <small>${last ? `Last check ${dayTime(last.checked_at)} (${ago(last.checked_at)}) · ${last.source}` : "No checks recorded yet"}</small>
         <small class="heroMan" id="heroMan"></small>
@@ -408,6 +412,19 @@ async function renderSite(s, quiet) {
       </section>
     </div>`;
 
+  bindSwitch("siteTesting", async on => {
+    const sw = document.getElementById("siteTesting"); sw.disabled = true;
+    S.manualError = "";
+    try { await postJSON("/api/sites/testing", { site: s.table, on }); S.diag.delete(s.table); await loadOverview(); }
+    catch (e) { /* not saved: put the switch back and say so, keeping the page */
+      sw.disabled = false; sw.setAttribute("aria-checked", !on);
+      S.manualError = `The switch could not be saved (${e.message}). Please try again.`; paintManual(); return;
+    }
+    if (sites()[S.siteIndex]?.table === s.table && document.getElementById("slide")) {
+      await renderSite(sites()[S.siteIndex]);
+      document.getElementById("siteTesting")?.focus();
+    }
+  });
   slide.querySelectorAll("[data-range]").forEach(b => b.onclick = () => { S.range = b.dataset.range; renderSite(s); });
   recentSlider(s.table, d.recent, d.slow_ms);
   paintManual(); syncRuns(s.table); paintDiag();
@@ -671,6 +688,7 @@ function paintDiag() {
 function manualPanelHTML(s) {
   const runs = runsFor(s.table), cur = runs[0], busy = isActive(cur);
   const second = s.check === "login" ? "Login check" : "Page content check";
+  const off = s.state === "paused";
   let body;
   if (!cur) body = `<p class="dim">No manual test has been run for this website yet.</p>`;
   else if (busy) {
@@ -688,7 +706,8 @@ function manualPanelHTML(s) {
   }
   const hist = runs.slice(1, 6).map(r => `<tr><td>${dayTime(r.requested_at)}</td><td>${runChip(r)}</td><td>${r.http_code ?? "—"}</td><td>${r.response_ms != null ? fmtMs(r.response_ms) + " ms" : "—"}</td><td class="dim">${esc(r.triggered_by || "")}</td></tr>`).join("");
   return `<div class="panel-head"><div><h3>Manual test</h3><p>Runs the same two checks as the scheduled monitor, right now. The result updates the current status and counts in the uptime and response figures. No email is sent.</p></div>
-    <div class="btn-row"><button type="button" class="btn gold" id="runTest" ${busy ? "disabled" : ""}>${busy ? "Test in progress…" : "Run test now"}</button>${s.state === "down" ? diagButtonHTML(s.table) : ""}</div></div>
+    <div class="btn-row"><button type="button" class="btn gold" id="runTest" ${busy || off ? "disabled" : ""}>${busy ? "Test in progress…" : "Run test now"}</button>${s.state === "down" ? diagButtonHTML(s.table) : ""}</div></div>
+    ${off ? `<p class="paused-note">Testing is switched off for this website, so manual, scheduled, random and cron checks all skip it and no email is sent. Switch it on at the top of the page to test it again.</p>` : ""}
     ${S.manualError ? `<p class="mt-err" role="alert">${esc(S.manualError)}</p>` : ""}${body}
     ${hist ? `<div class="table-wrap mt-hist"><table><thead><tr><th>Earlier manual tests</th><th>Result</th><th>HTTP</th><th>Response</th><th>By</th></tr></thead><tbody>${hist}</tbody></table></div>` : ""}`;
 }
@@ -726,12 +745,14 @@ const effState = s => s.state !== "down" && manualFailed(s) ? "slow" : s.state;
 
 /* a manual test that failed AFTER the last scheduled check (e.g. site unreachable right now) */
 function manualFailed(s) {
+  if (s.state === "paused") return null;
   const m = runsFor(s.table)[0];
   if (!m || isActive(m) || !(m.status === "failed" || m.status === "error")) return null;
   const at = parseT(m.finished_at || m.requested_at);
   return !s.last || at > parseT(s.last.checked_at) ? m : null;
 }
 function statusCell(s) {
+  if (s.state === "paused") return chip("paused");
   const a = activeRun(s.table), mf = !a && s.state !== "down" ? manualFailed(s) : null;
   const shown = a ? testingChip(a) : mf ? `<span class="chip slow">Attention</span><small class="mf-note">Manual test failed</small>` : chip(s.state);
   const why = s.state === "down" && !a ? `<button type="button" class="mini-test why" data-why="${s.table}" aria-label="Find out why ${esc(s.name)} is down">Why?</button>` : "";
@@ -778,7 +799,7 @@ function paintOverviewManual() {
   const btn = document.getElementById("testAll"), box = document.getElementById("manualBanner");
   if (!btn || !box) return;
   const anyActive = [...S.runs.values()].some(isActive);
-  btn.disabled = anyActive; btn.textContent = anyActive ? "Testing…" : "Test all websites";
+  btn.disabled = anyActive || !sites().some(s => s.state !== "paused"); btn.textContent = anyActive ? "Testing…" : "Test all websites";
   const b = S.batch;
   if (!b) { box.innerHTML = ""; return; }
   if (b.error) { box.innerHTML = `<div class="notice"><b>Couldn't start the test.</b> ${esc(b.error)}</div>`; return; }
@@ -812,7 +833,7 @@ function scheduleRefresh() {
   refreshTimer = setTimeout(async () => {
     const page = location.hash.split("/")[1];
     try {
-      if (page === "site") { const s = sites()[S.siteIndex]; if (s) renderSite(s, true); }
+      if (page === "site") { await loadOverview(); renderRailSites(); const s = sites()[S.siteIndex]; if (s) renderSite(s, true); }
       else if (page === "mail") { await loadOverview(); S.mailHist?.(); }  /* never redraw over a draft being edited */
       else if (AUTO_PAGES.includes(page)) autoSoon();
       else if (page !== "data") { await loadOverview(); renderOverview(true); }
@@ -1102,8 +1123,8 @@ async function showAuto(kind) {
     <header class="page-head"><div>
       <h1>${random ? "Random test" : "Scheduled test"}</h1>
       <p class="lede">${random
-        ? "Tests all 9 websites at random times, then emails each website's recipients. A manual test never sends email; this one always does."
-        : "Tests all 9 websites every day at fixed times (India time), then emails each website's recipients."}</p></div></header>
+        ? "Tests every website that is switched on at random times, then emails each website's recipients. A manual test never sends email; this one always does."
+        : "Tests every website that is switched on, every day at fixed times (India time), then emails each website's recipients."}</p></div></header>
     <div class="auto-grid">
       <section class="panel" id="autoForm" aria-label="Settings"><div class="u-height-260px skel"></div></section>
       <section class="panel" id="autoStatus" aria-label="${random ? "Current configuration" : "Scheduler"}"><div class="u-height-260px skel"></div></section>
@@ -1171,7 +1192,7 @@ function randomFormHTML(d) {
 function bindRandomForm(d, msg, done) {
   const $ = id => document.getElementById(id);
   const sum = () => { const n = +$("rCount").value, h = +$("rHours").value;
-    $("rSum").textContent = n >= 1 && h >= 1 ? `${sentence(n, "test", "tests")} ${n === 1 ? "at a random time" : "at random times"} in every ${h === 1 ? "hour" : h + " hours"}, each testing all 9 websites.` : ""; };
+    $("rSum").textContent = n >= 1 && h >= 1 ? `${sentence(n, "test", "tests")} ${n === 1 ? "at a random time" : "at random times"} in every ${h === 1 ? "hour" : h + " hours"}, each testing every website that is switched on.` : ""; };
   bindSwitch("rEnabled", on => { $("rEnabledText").textContent = on ? "on" : "off"; msg(""); });
   ["rCount", "rHours"].forEach(id => $(id).addEventListener("input", () => { sum(); msg(""); }));
   sum();

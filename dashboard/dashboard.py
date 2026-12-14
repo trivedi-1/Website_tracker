@@ -50,6 +50,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "cron" / "shared
 import autotests
 import backup
 import diagnose
+import monitor_db
 import mail_drafts
 import manual_tests
 import notify
@@ -185,6 +186,7 @@ def rows_total(con, table):
 
 def api_overview():
     con = db()
+    off = monitor_db.paused_sites(DB_PATH)
     sites = []
     for s in SITES:
         item = site_meta(s)
@@ -203,6 +205,9 @@ def api_overview():
                 balls=balls(checks),
                 total=rows_total(con, t),
                 open_incident=inc[0] if inc and inc[0]["ongoing"] else None)
+        item["testing"] = s["table"] not in off
+        if not item["testing"]:   # history stays; it just stops counting as online or down
+            item.update(state="paused", open_incident=None)
         sites.append(item)
     if con:
         con.close()
@@ -227,7 +232,8 @@ def api_site(table, q):
            "generated_at": datetime.now().strftime(FMT)}
     con = db()
     if con is None or not has_table(con, table):
-        out.update(last=None, state="nodata", kpi={}, series=[], incidents=[], recent=[], balls=[])
+        out.update(last=None, state="paused" if table in monitor_db.paused_sites(DB_PATH) else "nodata",
+                   kpi={}, series=[], incidents=[], recent=[], balls=[])
         return out
     where, args = ("WHERE checked_at >= ?", (since(hours),)) if hours else ("", ())
     rel, rel_args = rows_relation(con, table)  # chart and averages include manual tests too
@@ -252,6 +258,8 @@ def api_site(table, q):
         recent=checks,
         balls=balls(checks[:60]))
     con.close()
+    if table in monitor_db.paused_sites(DB_PATH):
+        out["state"] = "paused"
     return out
 
 
@@ -890,10 +898,19 @@ class Handler(BaseHTTPRequestHandler):
                 else:
                     return self.json({"error": "Unknown website"}, 400)
                 return self.json({"runs": [r for r, _ in res], "started": sum(1 for _, s in res if s)}, 202)
+            if parts == ["api", "sites", "testing"]:
+                site, on = body.get("site"), body.get("on")
+                if site not in BY_TABLE or not isinstance(on, bool):
+                    return self.json({"error": "Choose a website and on or off"}, 400)
+                monitor_db.set_testing(site, on, self.user, DB_PATH)
+                HUB.publish({"type": "checks"})   # other open pages refresh themselves
+                return self.json({"site": site, "testing": on})
             if parts == ["api", "diagnose"]:
                 # read-only live look at one fixed website; nothing is saved
                 if body.get("site") not in BY_TABLE:
                     return self.json({"error": "Unknown website"}, 400)
+                if body["site"] in monitor_db.paused_sites(DB_PATH):
+                    return self.json({"error": "Testing is switched off for this website."}, 400)
                 return self.json(diagnose.run(BY_TABLE[body["site"]]))
             if parts[:2] == ["api", "mail"] and len(parts) == 3:
                 if not MAIL_DRAFT:

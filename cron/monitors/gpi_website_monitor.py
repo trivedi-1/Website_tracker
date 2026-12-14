@@ -227,6 +227,9 @@ def main():
     cfg = load_config()
     setup_logging(cfg)
     monitor_db.log = log  # database messages go to this script's log
+    if monitor_db.testing_off(DB_TABLE):
+        log.info("%s: testing is switched off on the dashboard, nothing was tested", SITE_NAME)
+        sys.exit(0)
     url, expect = cfg["TARGET_URL"], cfg["EXPECT_TEXT"]
 
     log.info("Checking %s: %s", SITE_NAME, url)

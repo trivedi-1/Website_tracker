@@ -1465,3 +1465,13 @@ html[data-theme] button.theme-toggle.corner#themeToggle .tt-opt{top:0;bottom:0;h
 
 /* narrow desktop windows: tighter menu gaps so Sign out stays on screen */
 @media (min-width:961px) and (max-width:1060px){html[data-theme] .rail{column-gap:14px}}
+
+/* a website whose testing is switched off */
+[data-theme] .chip.paused.paused{background:var(--st-none);color:var(--muted)}
+[data-theme] .chip.paused.paused::before{display:none}
+[data-theme] .dd-dot.dd-dot.paused,[data-theme] .sdot.sdot.paused{background:var(--muted)!important;opacity:.55;animation:none!important;box-shadow:none!important}
+.dd-state.paused{color:var(--muted)}
+.board-row.paused .logo,.board-row.paused .num{opacity:.5}
+.test-switch{justify-content:flex-end;margin:2px 0}
+@media (max-width:960px){.test-switch{justify-content:flex-start}}
+.paused-note{margin:0 0 14px;padding:12px 16px;border:1px solid var(--line);border-radius:10px;background:var(--st-none);color:var(--chalk)}
