@@ -1201,7 +1201,10 @@ html[data-theme="dark"] body::before{display:none}
 html[data-theme="dark"] .rail{background:#1a2432;border-color:#33455f}
 /* Some GPU browsers leave a strip of old light-theme paint just under the top bar when the "Site pages"
    menu opens (a white line that blinks). The bar paints that strip itself, in the page colour. */
-@media (min-width:961px){html[data-theme="dark"] .rail{box-shadow:0 6px 0 #111925}}
+@media (min-width:961px){
+  /* only while the menu is in use: all the time, the strip would cut into the banner below the bar */
+  html[data-theme="dark"] .rail:has(.nav-sub:hover),html[data-theme="dark"] .rail:has(.nav-sub:focus-within){box-shadow:0 6px 0 #111925}
+}
 html[data-theme="dark"] .plate,html[data-theme="dark"] .panel,html[data-theme="dark"] .board,html[data-theme="dark"] .rail-foot{background:#1d2938;border-color:#374a65}
 html[data-theme="dark"] main .page-head{background:#20456b!important}
 html[data-theme="dark"] .board-head,html[data-theme="dark"] th{background:#273750}
@@ -1405,3 +1408,60 @@ html .btn,html[data-theme] .btn,html[data-theme] .btn.gold,html[data-theme] main
 .u-position-absolute { position:absolute !important; }
 .u-stop-color-gold { stop-color:var(--gold) !important; }
 .u-white-space-nowrap { white-space:nowrap !important; }
+
+/* =====================================================================
+   Spacing pass: every card has the same space on all four sides, one corner radius,
+   and buttons share their heights with the label centred.
+   ===================================================================== */
+html[data-theme] main .panel{padding:24px;border-radius:10px}
+html[data-theme] main .panel.site-hero{padding:20px}
+html[data-theme] main .panel.site-list{padding:12px}
+html[data-theme] main .plates .plate{padding:18px;border-radius:10px}
+html[data-theme] main .board{padding:16px;border-radius:10px}
+html[data-theme] main .mt-result{padding:20px;border-radius:10px}
+html[data-theme] main .slot-row{padding:12px}
+/* the "5 of 9" switcher keeps the same distance from the top and right edge as the card's content */
+@media (min-width:961px){
+  html[data-theme] main .site-hero .site-switch{top:14px;right:20px}
+  html[data-theme] main .site-hero .hero-side{padding-top:30px}
+}
+
+html[data-theme] .btn{display:inline-flex;align-items:center;justify-content:center;text-align:center;
+  min-height:40px;padding:8px 18px;line-height:1.2;border-radius:8px}
+html[data-theme] .rail .rail-foot button{display:inline-flex;align-items:center;justify-content:center;border-radius:8px}
+html[data-theme] main td .btn{min-height:34px;padding:6px 14px}
+html[data-theme] main .mini-test{display:inline-flex;align-items:center;justify-content:center;min-height:30px;padding:3px 14px}
+html[data-theme] main .seg button{display:inline-flex;align-items:center;justify-content:center;min-height:34px;padding:6px 16px}
+html[data-theme] .chip{justify-content:center;padding-left:11px;padding-right:11px}
+html[data-theme] .chip.xl{padding-left:16px;padding-right:16px}
+
+@media (max-width:960px){
+  html[data-theme] main .panel{padding:18px}
+  html[data-theme] main .panel.site-list{padding:12px}
+  html[data-theme] main .plates .plate{padding:14px}
+  html[data-theme] main .board{padding:10px}
+  html[data-theme] main .mt-result{padding:16px}
+  html[data-theme] main .page-head{border-radius:10px;padding:22px}
+  /* the main action of a card spans it, like "Add recipient" and "Download CSV" already do */
+  html[data-theme] main .btn.gold,html[data-theme] main .btn-row .btn,html[data-theme] main #clear{width:100%;margin-left:0;margin-right:0}
+  html[data-theme] main .btn-row{display:flex;flex-direction:column;align-items:stretch;align-self:stretch;width:100%;gap:10px}
+  html[data-theme] main .field:has(>#clear),html[data-theme] main #clear{grid-column:1/-1;flex:1 1 100%}
+  /* theme switch sits in the header beside Refresh and Sign out, not floating over the page */
+  html[data-theme] .theme-toggle.corner{position:fixed;top:11px;right:106px;bottom:auto;transform:none}
+}
+
+/* more room above the top bar's first row; sun and moon centred in the switch */
+html[data-theme] button.theme-toggle.corner#themeToggle .tt-opt{top:0;bottom:0;height:100%}
+@media (min-width:961px){
+  html[data-theme] .rail{height:127px;padding-top:14px}
+  html[data-theme] .theme-toggle.corner{top:86px}
+  html[data-theme] main .site-list{top:151px}
+  html[data-theme] .subnav{max-height:calc(100vh - 142px)}
+}
+@media (max-width:960px){
+  html[data-theme] .rail{padding-top:16px}
+  html[data-theme] .theme-toggle.corner{top:19px}
+}
+
+/* narrow desktop windows: tighter menu gaps so Sign out stays on screen */
+@media (min-width:961px) and (max-width:1060px){html[data-theme] .rail{column-gap:14px}}
