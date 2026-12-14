@@ -36,6 +36,7 @@ from logging.handlers import RotatingFileHandler
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "shared"))  # monitor_db.py, email_template.py
+import deadline
 import email_template
 import monitor_db
 
@@ -119,6 +120,7 @@ def now_str():
 def _attempt(url, expect, timeout):
     req = urllib.request.Request(url, headers={"User-Agent": UA})
     start = time.monotonic()
+    deadline.arm(timeout * 2)   # overall limit: a site that trickles data cannot hold this script forever
     r = {"url": url, "status_code": None, "reason": "", "error": None, "body": ""}
     try:
         with urllib.request.urlopen(req, timeout=timeout) as resp:
@@ -134,6 +136,7 @@ def _attempt(url, expect, timeout):
         r["reason"], r["error"] = "SSL error", str(e)
     except Exception as e:  # never crash before emailing
         r["reason"], r["error"] = type(e).__name__, str(e)
+    deadline.disarm()
     r["response_ms"] = int((time.monotonic() - start) * 1000)
     r["is_up"] = r["status_code"] == 200
     r["content_ok"] = r["is_up"] and expect.lower() in r["body"].lower()

@@ -392,8 +392,8 @@ class Scheduler:
         if not script.is_file():
             return None, f"Monitor script missing: {BY_TABLE[site]['script']}", []
         to = notify.recipients_for(self.db_path, site)
-        env = dict(os.environ, PYTHONUNBUFFERED="1", MONITOR_DB=str(self.db_path),
-                   **{monitor_db.AUTO_ENV: str(run_id)})
+        env = monitor_db.child_env(PYTHONUNBUFFERED="1", MONITOR_DB=str(self.db_path),
+                                   **{monitor_db.AUTO_ENV: str(run_id)})
         env.pop(monitor_db.MANUAL_ENV, None)        # never behave like a manual test
         if to:
             env["MAIL_TO"] = ",".join(to)

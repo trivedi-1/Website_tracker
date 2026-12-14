@@ -39,6 +39,7 @@ from logging.handlers import RotatingFileHandler
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "shared"))  # monitor_db.py, email_template.py
+import deadline
 import email_template
 import monitor_db
 
@@ -133,6 +134,7 @@ def with_retry(fn, ok_key, label):
 def _site_attempt(url, timeout):
     req = urllib.request.Request(url, headers={"User-Agent": UA})
     start = time.monotonic()
+    deadline.arm(timeout * 2)   # overall limit: a site that trickles data cannot hold this script forever
     r = {"url": url, "status_code": None, "reason": "", "error": None}
     try:
         with urllib.request.urlopen(req, timeout=timeout) as resp:
@@ -147,6 +149,7 @@ def _site_attempt(url, timeout):
         r["reason"], r["error"] = "SSL error", str(e)
     except Exception as e:  # never crash before emailing
         r["reason"], r["error"] = type(e).__name__, str(e)
+    deadline.disarm()
     r["response_ms"] = int((time.monotonic() - start) * 1000)
     r["is_up"] = r["status_code"] == 200
     log.debug("Homepage attempt -> %s", r)
@@ -163,6 +166,7 @@ def _login_attempt(url, email, expect_text, timeout):
     req = urllib.request.Request(url, data=body, method="POST", headers={
         "Content-Type": "application/json", "User-Agent": UA})
     start = time.monotonic()
+    deadline.arm(timeout * 2)   # overall limit: a site that trickles data cannot hold this script forever
     r = {"url": url, "http_code": None, "raw": "", "status_flag": None,
          "message": "", "error": None}
     try:
@@ -186,6 +190,7 @@ def _login_attempt(url, email, expect_text, timeout):
         r["error"] = f"SSL error: {e}"
     except Exception as e:
         r["error"] = f"{type(e).__name__}: {e}"
+    deadline.disarm()
     r["response_ms"] = int((time.monotonic() - start) * 1000)
     r["is_healthy"] = (not r["error"] and r["status_flag"] is False
                        and expect_text.lower() in (r["message"] or "").lower())

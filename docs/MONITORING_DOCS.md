@@ -41,7 +41,7 @@ Every script runs **two tests**. The website is **ONLINE only if both pass**; ot
 6. **Email:** a status email (HTML + plain text, with the site logo) is sent to `MAIL_TO` on every run, unless email is turned off. **The email never shows any URL**; URLs are only stored in the database and logs. Exit code 2 means the email failed.
 7. **Database:** one row is saved in that website's table in `monitor.db`, on every run.
 
-Timeout per request: `TIMEOUT` in `.env` (default **15 s**).
+Timeout per request: `TIMEOUT` in `.env` (default **15 s**). It limits every single wait (connecting, each chunk of the reply). On top of that each check has an **overall limit of 2 x `TIMEOUT`** (30 s by default), so a website that keeps a connection open and trickles data cannot hold the script forever; such a check fails with a "Timeout" result like any other.
 Errors never crash a script. They are caught and written to the log, the email and the database.
 
 ---

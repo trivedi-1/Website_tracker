@@ -6,6 +6,17 @@ const REFRESH_MS = 60_000;
 const S = { overview: null, siteIndex: 0, range: "7d", data: { table: null, status: "", source: "", from: "", to: "", q: "", page: 1, size: 25, sort: "id", dir: "desc" }, timer: null, firstPaint: true };
 
 /* ---------- helpers ---------- */
+/* The page's security policy forbids style="..." in markup, so per-item values travel as data-
+   attributes and are set here, before the browser paints the new content. */
+function applyStyles(root) {
+  root.querySelectorAll("[data-bg],[data-i],[data-w]").forEach(el => {
+    if (el.dataset.bg) el.style.background = el.dataset.bg;
+    if (el.dataset.i) el.style.setProperty("--i", el.dataset.i);
+    if (el.dataset.w) el.style.width = el.dataset.w;
+  });
+}
+new MutationObserver(list => list.forEach(m => m.target.nodeType === 1 && applyStyles(m.target.parentNode || m.target)))
+  .observe(document.documentElement, { childList: true, subtree: true });
 const esc = v => String(v ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 const icon = (id, cls = "i") => `<svg class="${cls}" aria-hidden="true"><use href="#i-${id}"/></svg>`;
 /* The database stores the SERVER's local clock as plain text ("2026-12-10 17:51:38"). TZ_MIN is the server's UTC
@@ -43,7 +54,7 @@ const riskUp = p => p == null ? "" : p >= 99 ? "r-ok" : p >= 95 ? "r-warn" : "r-
 const riskMs = (ms, slow) => ms == null ? "" : ms < slow * 0.66 ? "r-ok" : ms < slow ? "r-warn" : "r-bad";
 const STATE_LABEL = { online: "Online", slow: "Attention", down: "Down", nodata: "No data" };
 const chip = (state, cls = "") => `<span class="chip ${state} ${cls}">${STATE_LABEL[state] || state}</span>`;
-const logo = (s, cls = "") => `<span class="logo ${cls}" style="background:${esc(s.logo_bg)}"><img src="/logos/${esc(s.logo)}" alt="" loading="lazy"></span>`;
+const logo = (s, cls = "") => `<span class="logo ${cls}" data-bg="${esc(s.logo_bg)}"><img src="/logos/${esc(s.logo)}" alt="" loading="lazy"></span>`;
 function ballsHTML(list, n, cls = "") {
   const pad = Math.max(0, n - list.length);
   const empty = '<i class="ball empty" aria-hidden="true"></i>'.repeat(pad);
@@ -141,7 +152,7 @@ async function loadOverview() {
 
 /* ---------- 1. overview ---------- */
 async function showOverview() {
-  if (!S.overview) main.innerHTML = `<div class="skel" style="height:46px;width:40%"></div><div class="skel" style="height:120px;margin-top:26px"></div><div class="skel" style="height:520px;margin-top:30px"></div>`;
+  if (!S.overview) main.innerHTML = `<div class="u-height-46px-width-40p skel"></div><div class="u-height-120px-margin-top-26px skel"></div><div class="u-height-520px-margin-top-30px skel"></div>`;
   try { await loadOverview(); } catch (e) { setLive(false, "Retrying in 60 s"); main.innerHTML = errorBox(e); S.timer = setInterval(showOverview, REFRESH_MS); return; }
   renderOverview();
   S.timer = setInterval(async () => { if (skipWhenHidden()) return; try { await loadOverview(); renderOverview(true); } catch (e) { setLive(false, "Retrying in 60 s"); } }, REFRESH_MS);
@@ -175,7 +186,7 @@ function renderOverview(quiet) {
   else headline = `<span class="ok">All systems online</span>`;
 
   const rows = list.map((s, i) => `
-    <a class="board-row" data-t="${s.table}" href="#/site/${s.table}" style="--i:${i}" aria-label="${esc(s.name)}: ${STATE_LABEL[s.state]}. Open site page">
+    <a class="board-row" data-t="${s.table}" href="#/site/${s.table}" data-i="${i}" aria-label="${esc(s.name)}: ${STATE_LABEL[s.state]}. Open site page">
       ${logo(s)}
       <div class="site-cell"><b>${esc(s.name)}</b><span>${esc(s.url)}</span>${overviewCheck2(s)}<span class="chk2 man" data-man="${s.table}">${esc(manualLineText(s.table))}</span></div>
       <div class="st">${statusCell(s)}</div>
@@ -195,10 +206,10 @@ function renderOverview(quiet) {
       <div id="manualBanner" aria-live="polite"></div>
       ${S.overview.db_exists ? "" : `<div class="notice"><b>monitor.db not found.</b> It's created automatically the first time a monitor script runs.</div>`}
       <section class="plates" aria-label="Summary">
-        <div class="plate ${down.length ? "r-bad" : slow.length ? "r-warn" : withData.length ? "r-ok" : ""}" style="--i:0"><span>Online now</span><b>${up}<small>/ ${list.length}</small></b><em>${down.length + slow.length ? `${down.length + slow.length} ${down.length + slow.length === 1 ? "site needs" : "sites need"} attention` : "Nothing needs attention"}</em></div>
-        <div class="plate ${dayChecks ? riskUp(100 * dayUp / dayChecks) : ""}" style="--i:1"><span>Uptime, last 24 h</span><b>${dayChecks ? fmtPct(100 * dayUp / dayChecks) : "—"}<small>${dayChecks ? "%" : ""}</small></b><em>${dayChecks ? `${dayChecks.toLocaleString("en-IN")} ${dayChecks === 1 ? "check" : "checks"} across all sites · scheduled and manual` : "No checks yet"}</em></div>
-        <div class="plate ${riskMs(avg, S.overview.slow_ms)}" style="--i:2"><span>Average response</span><b>${fmtMs(avg)}<small>${avg != null ? "ms" : ""}</small></b><em>Mean of each site's 24 h average</em></div>
-        <div class="plate ${down.length ? "alert r-bad" : "r-ok"}" style="--i:3"><span>Down right now</span><b>${down.length}</b><em>${down.length ? esc(down.map(s => s.name).join(", ")) : "No open outages"}</em></div>
+        <div class="plate ${down.length ? "r-bad" : slow.length ? "r-warn" : withData.length ? "r-ok" : ""}" data-i="0"><span>Online now</span><b>${up}<small>/ ${list.length}</small></b><em>${down.length + slow.length ? `${down.length + slow.length} ${down.length + slow.length === 1 ? "site needs" : "sites need"} attention` : "Nothing needs attention"}</em></div>
+        <div class="plate ${dayChecks ? riskUp(100 * dayUp / dayChecks) : ""}" data-i="1"><span>Uptime, last 24 h</span><b>${dayChecks ? fmtPct(100 * dayUp / dayChecks) : "—"}<small>${dayChecks ? "%" : ""}</small></b><em>${dayChecks ? `${dayChecks.toLocaleString("en-IN")} ${dayChecks === 1 ? "check" : "checks"} across all sites · scheduled and manual` : "No checks yet"}</em></div>
+        <div class="plate ${riskMs(avg, S.overview.slow_ms)}" data-i="2"><span>Average response</span><b>${fmtMs(avg)}<small>${avg != null ? "ms" : ""}</small></b><em>Mean of each site's 24 h average</em></div>
+        <div class="plate ${down.length ? "alert r-bad" : "r-ok"}" data-i="3"><span>Down right now</span><b>${down.length}</b><em>${down.length ? esc(down.map(s => s.name).join(", ")) : "No open outages"}</em></div>
       </section>
       <h2>All websites <span class="count">Each square is one check, oldest to newest · click a website for details</span></h2>
       <div class="legend top"><span><i class="ball"></i>Online</span><span class="att-key" tabindex="0" role="button" aria-describedby="attTip"><i class="ball slow"></i><b>Attention</b></span><span><i class="ball down"></i>Down</span><span><i class="ball empty"></i>No check yet</span></div>
@@ -282,8 +293,8 @@ const siteSwitch = () => `<div class="site-switch">
   <button class="arrow" type="button" data-go="1" aria-label="Next website" title="Next website (→ key)">${icon("right")}</button></div>`;
 function siteSkeleton(s) {
   return `<div class="panel site-hero">${logo(s, "lg")}<div><h1>${esc(s.name)}</h1><div class="meta"><span>${esc(s.org)}</span></div></div><div class="hero-side">${siteSwitch()}${chip(s.state, "xl")}</div></div>
-    <div class="plates" style="margin-top:20px">${'<div class="skel" style="height:112px"></div>'.repeat(5)}</div>
-    <div class="skel" style="height:360px;margin-top:20px"></div>`;
+    <div class="u-margin-top-20px plates">${'<div class="u-height-112px skel"></div>'.repeat(5)}</div>
+    <div class="u-height-360px-margin-top-20px skel"></div>`;
 }
 
 /* "http=400 msg=Invalid User." -> "Invalid User." ; content checks keep their text */
@@ -331,16 +342,16 @@ async function renderSite(s, quiet) {
       <div>
         <h1><a class="title-link" href="#/data/${s.table}/only" title="Open ${esc(s.name)} in the data explorer">${esc(s.name)}</a></h1>
         <div class="meta"><span>${esc(s.org)}</span><a href="${esc(s.url)}" target="_blank" rel="noopener">${esc(s.url)}${icon("ext")}</a></div>
-        <p class="lede" style="font-size:14px;max-width:70ch">${checkText}</p>
+        <p class="u-font-size-14px-max-width-70ch lede">${checkText}</p>
       </div>
       <div class="hero-side">${siteSwitch()}${chip(effState(s), "xl")}
         ${S.overview?.features?.mail_draft ? `<a class="btn" href="#/mail/${s.table}" title="Write, preview and send a status email for ${esc(s.name)}">${icon("mail")}Draft mail</a>` : ""}
         <small>${last ? `Last check ${dayTime(last.checked_at)} (${ago(last.checked_at)}) · ${last.source}` : "No checks recorded yet"}</small>
         <small class="heroMan" id="heroMan"></small>
-        ${last && last.error ? `<small class="lasterr" style="max-width:34ch">${esc(last.error)}</small>` : ""}</div>
+        ${last && last.error ? `<small class="u-max-width-34ch lasterr">${esc(last.error)}</small>` : ""}</div>
     </section>
 
-    <section class="panel" style="margin-top:20px" aria-label="Latest result">
+    <section class="u-margin-top-20px panel" aria-label="Latest result">
       <div class="panel-head"><div><h3>Latest check</h3><p>The two tests run on every check${last ? ` · ${dayTime(last.checked_at)} (${ago(last.checked_at)})` : ""}</p></div></div>
       ${last ? `<dl class="mt-facts">
         <div><dt>Test 1 · Homepage</dt><dd>${last.homepage_ok == null ? "—" : `${last.homepage_ok ? "Pass" : "Fail"} · HTTP ${last.http_code ?? "—"} ${esc(last.http_reason || "")} · ${fmtMs(last.response_ms)} ms`}</dd></div>
@@ -348,10 +359,10 @@ async function renderSite(s, quiet) {
       </dl>` : `<p class="dim">No checks recorded yet.</p>`}
     </section>
 
-    <section class="panel manual" id="manual" style="margin-top:20px" aria-label="Manual test"></section>
-    <section class="panel diag" id="diag" style="margin-top:20px" aria-label="Why the website is down" hidden></section>
+    <section class="u-margin-top-20px panel manual" id="manual" aria-label="Manual test"></section>
+    <section class="u-margin-top-20px panel diag" id="diag" aria-label="Why the website is down" hidden></section>
 
-    <section class="plates" style="margin-top:20px" aria-label="Key figures">
+    <section class="u-margin-top-20px plates" aria-label="Key figures">
       <div class="plate ${riskUp(k.day && k.day.uptime)}"><span>Uptime 24 h</span><b>${fmtPct(k.day && k.day.uptime)}<small>${k.day && k.day.uptime != null ? "%" : ""}</small></b><em>${checksText(k.day ? k.day.checks : 0)}</em></div>
       <div class="plate ${riskUp(k.week && k.week.uptime)}"><span>Uptime 7 days</span><b>${fmtPct(k.week && k.week.uptime)}<small>${k.week && k.week.uptime != null ? "%" : ""}</small></b><em>${checksText(k.week ? k.week.checks : 0)}</em></div>
       <div class="plate ${riskUp(k.month && k.month.uptime)}"><span>Uptime 30 days</span><b>${fmtPct(k.month && k.month.uptime)}<small>${k.month && k.month.uptime != null ? "%" : ""}</small></b><em>${checksText(k.month ? k.month.checks : 0)}</em></div>
@@ -359,7 +370,7 @@ async function renderSite(s, quiet) {
       <div class="plate ${riskMs(k.p95_ms, d.slow_ms)}"><span>Slowest 5 %</span><b>${fmtMs(k.p95_ms)}<small>${k.p95_ms != null ? "ms" : ""}</small></b><em>95th percentile response</em></div>
     </section>
 
-    <section class="panel" style="margin-top:20px">
+    <section class="u-margin-top-20px panel">
       <div class="panel-head">
         <div><h3>Response time</h3><p>${k.range_checks || 0} checks in range · red bands are outages</p></div>
         <div class="seg" role="group" aria-label="Time range">${ranges.map(([v, l]) => `<button type="button" data-range="${v}" aria-pressed="${S.range === v}">${l}</button>`).join("")}</div>
@@ -367,7 +378,7 @@ async function renderSite(s, quiet) {
       <div class="chart" id="chart"></div>
     </section>
 
-    <section class="panel" style="margin-top:20px">
+    <section class="u-margin-top-20px panel">
       <div class="panel-head"><div><h3>Last ${d.balls.length} checks</h3><p>Oldest on the left, newest on the right · hover a square for its details</p></div></div>
       ${d.balls.length ? ballsHTML(d.balls, d.balls.length, "lg") : `<p class="dim">No checks yet.</p>`}
       <div class="legend"><span><i class="ball"></i>Online</span><span class="att-key" tabindex="0" role="button" aria-describedby="attTip"><i class="ball slow"></i><b>Attention</b></span><span><i class="ball down"></i>Down</span></div>
@@ -452,7 +463,7 @@ function drawChart(el, series, slowMs) {
   const dots = pts.map((p, i) => p.s === "slow" && p.ms != null ? `<circle cx="${x(ts[i]).toFixed(1)}" cy="${y(p.ms).toFixed(1)}" r="4" fill="#ff8a1c"/>` : "").join("");
   el.innerHTML = `
     <svg viewBox="0 0 ${W} ${H}" preserveAspectRatio="none" role="img" aria-label="Response time chart, ${pts.length} checks">
-      <defs><linearGradient id="goldFill" x1="0" x2="0" y1="0" y2="1"><stop offset="0" style="stop-color:var(--gold)" stop-opacity=".28"/><stop offset="1" style="stop-color:var(--gold)" stop-opacity="0"/></linearGradient></defs>
+      <defs><linearGradient id="goldFill" x1="0" x2="0" y1="0" y2="1"><stop class="u-stop-color-gold" offset="0" stop-opacity=".28"/><stop class="u-stop-color-gold" offset="1" stop-opacity="0"/></linearGradient></defs>
       <g class="grid">${ticks.map(v => `<line x1="${L}" x2="${W - R}" y1="${y(v)}" y2="${y(v)}"/>`).join("")}</g>
       ${bands}
       <path class="area" d="${area}"/><path class="line" d="${line}" vector-effect="non-scaling-stroke"/>
@@ -461,15 +472,15 @@ function drawChart(el, series, slowMs) {
       ${dots}
       <g class="axis">${ticks.map(v => `<text x="${L - 8}" y="${y(v) + 4}" text-anchor="end">${v >= 1000 ? (v / 1000).toFixed(1) + "s" : v}</text>`).join("")}
         ${xt.map((t, i) => `<text x="${x(t)}" y="${H - 8}" text-anchor="${i === 0 ? "start" : i === 4 ? "end" : "middle"}">${xfmt(t)}</text>`).join("")}</g>
-      <line class="cross" id="cross" y1="${T}" y2="${H - B}" style="display:none" vector-effect="non-scaling-stroke"/>
-      <circle id="cdot" r="5" fill="#f4f1e6" stroke="#062419" stroke-width="2" style="display:none"/>
+      <line class="cross" id="cross" y1="${T}" y2="${H - B}" display="none" vector-effect="non-scaling-stroke"/>
+      <circle id="cdot" r="5" fill="#f4f1e6" stroke="#062419" stroke-width="2" display="none"/>
     </svg><div class="tip" id="tip"></div>`;
   const svg = el.querySelector("svg"), tip = el.querySelector("#tip"), cross = el.querySelector("#cross"), cdot = el.querySelector("#cdot");
   svg.addEventListener("pointermove", e => {
     const r = svg.getBoundingClientRect(), px = (e.clientX - r.left) / r.width * W;
     let best = 0; ts.forEach((t, i) => { if (Math.abs(x(t) - px) < Math.abs(x(ts[best]) - px)) best = i; });
     const p = pts[best], cx = x(ts[best]), cy = p.ms != null && p.s !== "down" ? y(p.ms) : H - B;
-    cross.setAttribute("x1", cx); cross.setAttribute("x2", cx); cross.style.display = ""; cdot.setAttribute("cx", cx); cdot.setAttribute("cy", cy); cdot.style.display = "";
+    cross.setAttribute("x1", cx); cross.setAttribute("x2", cx); cross.style.display = "inline"; cdot.setAttribute("cx", cx); cdot.setAttribute("cy", cy); cdot.style.display = "inline";
     tip.innerHTML = `<b>${p.s === "down" ? "Down" : fmtMs(p.ms) + " ms"}</b>${dayTime(p.t)} · ${STATE_LABEL[p.s]}`;
     tip.style.left = `${cx / W * r.width}px`; tip.style.top = `${cy / H * r.height}px`; tip.style.opacity = 1;
   });
@@ -503,7 +514,7 @@ async function showData(table) {
 async function loadRows() {
   const box = document.getElementById("rows"), f = S.data, s = sites().find(x => x.table === f.table);
   const qs = new URLSearchParams({ status: f.status, source: f.source, from: f.from, to: f.to, q: f.q, page: f.page, size: f.size, sort: f.sort, dir: f.dir });
-  if (!box.querySelector("table")) box.innerHTML = `<div class="skel" style="height:420px"></div>`;
+  if (!box.querySelector("table")) box.innerHTML = `<div class="u-height-420px skel"></div>`;
   let d;
   try { d = await api(`/api/rows/${f.table}?${qs}`); } catch (e) { box.innerHTML = errorBox(e); return; }
   const cols = [["id", "#"], ["checked_at", "Checked at"], ["status", "Status"], ["http_code", "HTTP"], ["response_ms", "Response"], ["check2_ok", "Second check"], [null, "Check detail"], [null, "Error"], ["email_status", "Email"]];
@@ -511,7 +522,7 @@ async function loadRows() {
   const csv = `/api/rows/${f.table}.csv?${new URLSearchParams({ status: f.status, source: f.source, from: f.from, to: f.to, q: f.q, sort: f.sort, dir: f.dir })}`;
   box.innerHTML = `
     <div class="panel-head">
-      <div style="display:flex;gap:14px;align-items:center">${logo(s)}<div><h3>${esc(s.name)}</h3><p>${d.total.toLocaleString("en-IN")} matching ${d.total === 1 ? "row" : "rows"} · table <code>${esc(f.table)}</code>${tzNote()}</p></div></div>
+      <div class="u-display-flex-gap-14px-align-items-center">${logo(s)}<div><h3>${esc(s.name)}</h3><p>${d.total.toLocaleString("en-IN")} matching ${d.total === 1 ? "row" : "rows"} · table <code>${esc(f.table)}</code>${tzNote()}</p></div></div>
       <a class="btn gold" href="${csv}">${icon("down")}Download CSV</a>
     </div>
     <form class="toolbar" id="filters">
@@ -519,15 +530,15 @@ async function loadRows() {
       <label class="field">Source<select name="source"><option value="">All</option><option value="scheduled" ${f.source === "scheduled" ? "selected" : ""}>Scheduled</option><option value="manual" ${f.source === "manual" ? "selected" : ""}>Manual tests</option></select></label>
       <label class="field">From<input type="date" name="from" value="${esc(f.from)}"></label>
       <label class="field">To<input type="date" name="to" value="${esc(f.to)}"></label>
-      <label class="field" style="flex:1;min-width:180px">Search errors<input type="search" name="q" value="${esc(f.q)}" placeholder="e.g. Timeout, 502, SSL"></label>
+      <label class="u-flex-1-min-width-180px field">Search errors<input type="search" name="q" value="${esc(f.q)}" placeholder="e.g. Timeout, 502, SSL"></label>
       <label class="field">Rows<select name="size">${[25, 50, 100].map(n => `<option ${f.size == n ? "selected" : ""}>${n}</option>`).join("")}</select></label>
       <button class="btn" type="button" id="clear">Clear filters</button>
     </form>
     ${d.rows.length ? `<div class="table-wrap"><table>
       <thead><tr>${cols.map(th).join("")}</tr></thead>
       <tbody>${d.rows.map(r => `<tr>
-        <td class="dim">${r.source === "manual" ? "M" : ""}${r.id}</td><td style="white-space:nowrap">${esc(r.checked_at)}${r.source === "manual" ? '<small class="src">Manual test</small>' : ""}</td><td>${chip(r.state)}</td>
-        <td>${r.http_code ?? "—"} <span class="dim">${esc(r.http_reason || "")}</span></td><td style="white-space:nowrap">${fmtMs(r.response_ms)} ms</td>
+        <td class="dim">${r.source === "manual" ? "M" : ""}${r.id}</td><td class="u-white-space-nowrap">${esc(r.checked_at)}${r.source === "manual" ? '<small class="src">Manual test</small>' : ""}</td><td>${chip(r.state)}</td>
+        <td>${r.http_code ?? "—"} <span class="dim">${esc(r.http_reason || "")}</span></td><td class="u-white-space-nowrap">${fmtMs(r.response_ms)} ms</td>
         <td>${r.check2_ok ? "Pass" : "Fail"} <span class="dim">(${esc(r.check2_type || "—")})</span></td>
         <td class="wrap">${esc(r.check2_detail || "—")}</td><td class="wrap ${r.error ? "err" : ""}">${esc(r.error || "—")}</td>
         <td class="dim">${esc(r.email_status || "—")}</td></tr>`).join("")}</tbody></table></div>
@@ -775,7 +786,7 @@ function paintOverviewManual() {
   const done = runs.filter(r => !isActive(r));
   if (done.length < runs.length) {
     const pct = Math.round(100 * done.length / runs.length);
-    box.innerHTML = `<div class="mt-banner" role="status">${spin("lg")}<div><b>Test in progress</b><span>${runs.length === 1 ? `Checking ${esc(runs[0].site_name)}…` : `${done.length} of ${runs.length} websites finished`}</span><div class="bar"><i style="width:${pct}%"></i></div></div></div>`;
+    box.innerHTML = `<div class="mt-banner" role="status">${spin("lg")}<div><b>Test in progress</b><span>${runs.length === 1 ? `Checking ${esc(runs[0].site_name)}…` : `${done.length} of ${runs.length} websites finished`}</span><div class="bar"><i data-w="${pct}%"></i></div></div></div>`;
     return;
   }
   const bad = done.filter(r => r.status !== "passed");
@@ -897,7 +908,7 @@ async function showMail(table) {
   if (!S.overview?.features?.mail_draft) { location.replace(`#/site/${s.table}`); return; }  /* Mail draft is switched off */
   S.siteIndex = Math.max(0, sites().indexOf(s));
   renderRailSites();
-  main.innerHTML = `<header class="page-head"><div><h1>Mail draft</h1><p class="lede">${esc(s.name)} · <a href="#/site/${s.table}">Back to its page</a></p></div></header><div class="skel" style="height:420px"></div>`;
+  main.innerHTML = `<header class="page-head"><div><h1>Mail draft</h1><p class="lede">${esc(s.name)} · <a href="#/site/${s.table}">Back to its page</a></p></div></header><div class="u-height-420px skel"></div>`;
   let d;
   try { d = await api(`/api/mail/${s.table}`); } catch (e) { main.innerHTML += errorBox(e); return; }
   if (location.hash !== `#/mail/${s.table}`) return;  /* the user already moved on */
@@ -938,7 +949,7 @@ async function showMail(table) {
         <iframe id="mFrame" title="Mail preview" sandbox="allow-same-origin"></iframe>
       </section>
     </div>
-    <section class="panel" style="margin-top:20px" aria-label="Sent mails">
+    <section class="u-margin-top-20px panel" aria-label="Sent mails">
       <div class="panel-head"><div><h3>Sent from the dashboard</h3><p>Mails sent by hand for ${esc(s.name)}. They are not part of uptime.</p></div></div>
       <div id="mHist"></div>
     </section>`;
@@ -1060,7 +1071,7 @@ function lastHTML(d) {
       <div><dt>Finished</dt><dd>${esc(r.finished_ist || "—")}</dd></div>
       <div><dt>Websites</dt><dd>${r.passed ?? 0} of ${r.total ?? 0} passed${r.failed ? `, ${r.failed} failed` : ""}</dd></div>
       <div><dt>Emails</dt><dd>${sentence(sent, "email sent", "emails sent")}${failed ? `, ${failed} failed` : ""}</dd></div>
-    </dl>${r.note ? `<p class="dim" style="margin-top:10px">${esc(r.note)}</p>` : ""}`;
+    </dl>${r.note ? `<p class="u-margin-top-10px dim">${esc(r.note)}</p>` : ""}`;
 }
 function historyHTML(h, open) {
   if (!h.length) return `<div class="panel-head"><div><h3>Execution history</h3><p>Every round that ran, was skipped or was missed.</p></div></div><p class="dim">No history yet.</p>`;
@@ -1094,11 +1105,11 @@ async function showAuto(kind) {
         ? "Tests all 9 websites at random times, then emails each website's recipients. A manual test never sends email; this one always does."
         : "Tests all 9 websites every day at fixed times (India time), then emails each website's recipients."}</p></div></header>
     <div class="auto-grid">
-      <section class="panel" id="autoForm" aria-label="Settings"><div class="skel" style="height:260px"></div></section>
-      <section class="panel" id="autoStatus" aria-label="${random ? "Current configuration" : "Scheduler"}"><div class="skel" style="height:260px"></div></section>
+      <section class="panel" id="autoForm" aria-label="Settings"><div class="u-height-260px skel"></div></section>
+      <section class="panel" id="autoStatus" aria-label="${random ? "Current configuration" : "Scheduler"}"><div class="u-height-260px skel"></div></section>
     </div>
-    <section class="panel" id="autoLast" style="margin-top:20px" aria-label="Last execution"></section>
-    <section class="panel" id="autoHist" style="margin-top:20px" aria-label="Execution history"></section>`;
+    <section class="u-margin-top-20px panel" id="autoLast" aria-label="Last execution"></section>
+    <section class="u-margin-top-20px panel" id="autoHist" aria-label="Execution history"></section>`;
   let d;
   try { d = await api(`/api/auto/${kind}`); } catch (e) { if (token === S.pageToken) main.insertAdjacentHTML("beforeend", errorBox(e)); return; }
   if (token !== S.pageToken || location.hash.split("/")[1] !== kind) return;  /* the user already moved on */
@@ -1176,10 +1187,10 @@ function randomStatusHTML(d) {
   return `<div class="panel-head"><div><h3>Current configuration</h3><p>What is saved and running now.</p></div>${tagHTML(d.enabled ? ["ok", "On"] : ["dim", "Off"])}</div>
     <p class="auto-sum">${d.enabled ? `${sentence(d.count, "test", "tests")} ${d.count === 1 ? "at a random time" : "at random times"} in every ${d.interval_hours === 1 ? "hour" : d.interval_hours + " hours"}.` : "Random testing is off. Nothing will run until you turn it on and save."}</p>
     <h4 class="sub-h">Next random test</h4>${d.scheduler.enabled ? nextBlock(d, d.enabled ? "No time is planned yet. The next window is planned automatically." : "Not planned (random testing is off).") : `<p class="dim">Nothing will run: the scheduler is switched off.</p>`}
-    ${d.window ? `<p class="dim" style="margin-top:8px">Current window: ${esc(d.window.start_ist)} to ${esc(d.window.end_ist)}</p>` : ""}
+    ${d.window ? `<p class="u-margin-top-8px dim">Current window: ${esc(d.window.start_ist)} to ${esc(d.window.end_ist)}</p>` : ""}
     ${up.length ? `<h4 class="sub-h">Planned in this window (${up.length})</h4><div class="chips">${up.map(u => `<span class="chip-r">${esc(u.ist)}</span>`).join("")}</div>` : ""}
     ${cronWarnHTML(d.scheduler)}
-    <p class="dim" style="margin-top:12px">${esc(d.scheduler.enabled ? (d.scheduler.running ? "Scheduler is running." : "The scheduler is not responding.") : d.scheduler.note)}</p>`;
+    <p class="u-margin-top-12px dim">${esc(d.scheduler.enabled ? (d.scheduler.running ? "Scheduler is running." : "The scheduler is not responding.") : d.scheduler.note)}</p>`;
 }
 
 /* --- Scheduled test --- */
@@ -1216,7 +1227,7 @@ function scheduledStatusHTML(d) {
     <h4 class="sub-h">Last execution</h4>
     ${last ? `<p>${tagHTML(roundTag(last))} <span class="dim">${esc(last.label)} · ${esc(last.planned_ist)}</span></p>` : `<p class="dim">Nothing has run yet.</p>`}
     ${cronWarnHTML(sc)}
-    <p class="dim" style="margin-top:12px">${sc.enabled ? `Last scheduler check: ${sc.last_tick_s == null ? "not yet" : (t => t < 5 ? "just now" : dur(t) + " ago")(sc.last_tick_s + Math.round((Date.now() - d._at) / 1000))}. A test that is more than ${sc.grace_min} minutes late (for example while the service was stopped) is recorded as missed, not run.` : esc(sc.note)}</p>`;
+    <p class="u-margin-top-12px dim">${sc.enabled ? `Last scheduler check: ${sc.last_tick_s == null ? "not yet" : (t => t < 5 ? "just now" : dur(t) + " ago")(sc.last_tick_s + Math.round((Date.now() - d._at) / 1000))}. A test that is more than ${sc.grace_min} minutes late (for example while the service was stopped) is recorded as missed, not run.` : esc(sc.note)}</p>`;
 }
 
 /* --- Email recipients (admin) --- */
@@ -1227,7 +1238,7 @@ async function showAdminEmail() {
   renderRailSites();
   main.innerHTML = `<header class="page-head"><div><h1>Email recipients</h1>
     <p class="lede">Choose who receives the email after every Scheduled and Random test, website by website. Mail is sent with the SMTP account in the server's .env file.</p></div></header>
-    <div class="skel" style="height:300px"></div>`;
+    <div class="u-height-300px skel"></div>`;
   let d;
   try { d = await api("/api/notify"); } catch (e) { if (token === S.pageToken) main.insertAdjacentHTML("beforeend", errorBox(e)); return; }
   if (token !== S.pageToken || location.hash.split("/")[1] !== "admin") return;
@@ -1255,7 +1266,7 @@ async function showAdminEmail() {
         </form>
         <div class="mail-msg" id="nMsg" role="status" aria-live="polite"></div>
       </section>
-      <section class="panel" style="margin-top:20px" aria-label="Recipients">
+      <section class="u-margin-top-20px panel" aria-label="Recipients">
         <div class="panel-head"><div><h3>Recipients</h3><p>${rs.length ? `${sentence(rs.length, "address", "addresses")}. Turn one off to stop all its emails without deleting it.` : "Nobody yet."}</p></div></div>
         ${rs.length ? `<div class="table-wrap"><table class="recips"><thead><tr><th>Email</th><th>Name</th><th>Receives</th><th>On</th><th><span class="sr-only">Remove</span></th></tr></thead><tbody>${rs.map(r => {
           const n = Object.values(r.sites).filter(Boolean).length;
@@ -1265,7 +1276,7 @@ async function showAdminEmail() {
             <td><button type="button" class="btn" data-del="${r.id}">${armed === r.id ? "Click again to remove" : "Remove"}</button></td></tr>`; }).join("")}</tbody></table></div>`
           : `<div class="empty" role="status">${icon("mail")}<b>No recipients yet</b><span>Add an address above. Until you do, tests still run but no email is sent.${d.default_mail_to.length ? ` (The .env file lists ${esc(d.default_mail_to.join(", "))}; it is imported the first time the dashboard starts.)` : ""}</span></div>`}
       </section>
-      ${rs.length ? `<section class="panel" style="margin-top:20px" aria-label="Who receives which website">
+      ${rs.length ? `<section class="u-margin-top-20px panel" aria-label="Who receives which website">
         <div class="panel-head"><div><h3>Who receives which website</h3><p>Tick the websites each recipient should be emailed about. Websites are the clients.</p></div></div>
         <div class="table-wrap"><table class="matrix"><thead><tr><th>Website</th>${rs.map(r => `<th class="${r.enabled ? "" : "off"}" title="${esc(r.email)}"><span class="mx-mail">${esc(r.email)}</span>
           <span class="mx-acts"><button type="button" class="link-btn" data-all="${r.id}:1">All</button><button type="button" class="link-btn" data-all="${r.id}:0">None</button></span></th>`).join("")}<th>Gets email</th></tr></thead><tbody>

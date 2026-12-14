@@ -5,24 +5,31 @@ Serves the web app in dashboard/web/ and a JSON API over monitor.db. Monitoring 
 ever READ. The one write action is the manual test (see manual_tests.py), which stores its
 result in the separate manual_runs table and never touches the cron history.
 
-  python3 dashboard/dashboard.py                 # http://0.0.0.0:8080 (login required)
+  python3 dashboard/dashboard.py                 # http://127.0.0.1:8080 (login required)
   python3 dashboard/dashboard.py --port 9000
 
 Settings (.env next to this file, or environment variables):
   DASHBOARD_USER, DASHBOARD_PASSWORD   login (required: the server refuses to start without them)
-  DASHBOARD_HOST (default 0.0.0.0), DASHBOARD_PORT (default 8080)
+  DASHBOARD_PASSWORD_HASH              use instead of DASHBOARD_PASSWORD so .env holds no readable password
+                                       (make one with: python3 dashboard/dashboard.py --hash-password)
+  DASHBOARD_HOST (default 127.0.0.1), DASHBOARD_PORT (default 8080)
   DASHBOARD_SLOW_MS (default 10000)    a passing site that takes this long to open needs attention
   MONITOR_DB                           database path (default monitor.db next to this file)
   MANUAL_TIMEOUT (default 120)         seconds before a hung manual test is stopped
   MANUAL_PARALLEL (default 2)          manual tests allowed to run at the same time
   MANUAL_KEEP_DAYS (default 90)        how long manual results are kept
+  DASHBOARD_MAX_CONN (default 200)     most connections served at once (more get "503, try again")
+  BACKUP_KEEP (default 7)              daily copies of monitor.db kept in backups/ (0 = no backups)
+  BACKUP_HOUR (default 3), BACKUP_DIR  when the daily copy is made (server time) and where it goes
 
 Monitoring tables are opened read-only: the dashboard can never change monitoring data.
 """
 import argparse
 import base64
 import csv
+import getpass
 import gzip
+import hashlib
 import hmac
 import io
 import json
@@ -41,6 +48,7 @@ from urllib.parse import parse_qs, urlparse
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "cron" / "shared"))  # monitor_db.py
 import autotests
+import backup
 import diagnose
 import mail_drafts
 import manual_tests
@@ -321,8 +329,9 @@ def rows_query(table, q):
         where.append("checked_at <= ?")
         args.append(q["to"][:10] + " 23:59:59")
     if q.get("q"):
-        where.append("(error LIKE ? OR check2_detail LIKE ? OR http_reason LIKE ?)")
-        args += [f"%{q['q']}%"] * 3
+        like = "%" + q["q"].replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"   # %, _ and \ are text here
+        where.append("(error LIKE ? ESCAPE '\\' OR check2_detail LIKE ? ESCAPE '\\' OR http_reason LIKE ? ESCAPE '\\')")
+        args += [like] * 3
     sql_where = ("WHERE " + " AND ".join(where)) if where else ""
     sort = q.get("sort") if q.get("sort") in SORTABLE else "id"
     direction = "ASC" if q.get("dir") == "asc" else "DESC"
@@ -388,24 +397,51 @@ def rows_csv(table, q):
     return buf.getvalue().encode("utf-8")
 
 
+# ---------------------------------------------------------------- password
+def _scrypt(password, salt):
+    return hashlib.scrypt(password.encode("utf-8"), salt=salt, n=2 ** 14, r=8, p=1)
+
+
+def hash_password(password):
+    """The DASHBOARD_PASSWORD_HASH value for a password: scrypt:<salt>:<hash>."""
+    salt = secrets.token_bytes(16)
+    return f"scrypt:{salt.hex()}:{_scrypt(password, salt).hex()}"
+
+
+def parse_hash(value):
+    """(salt, hash) from a DASHBOARD_PASSWORD_HASH value. Raises ValueError when it is not one."""
+    kind, salt, want = value.split(":")
+    if kind != "scrypt" or len(salt) != 32 or len(want) != 128:
+        raise ValueError("not a scrypt hash")
+    return bytes.fromhex(salt), bytes.fromhex(want)
+
+
 # ---------------------------------------------------------------- login lockout
 class Lockout:
     """Slows down password guessing: after MAX_FAILS wrong logins from one address within
-    WINDOW seconds, that address gets "429 Too Many Requests" for LOCK seconds."""
+    WINDOW seconds, that address gets "429 Too Many Requests" for LOCK seconds.
+
+    Guessing spread over many addresses is limited too: after ALL_MAX_FAILS wrong logins from
+    everyone together within ALL_WINDOW seconds, new sign-ins are refused for LOCK seconds. People
+    already signed in are not affected, nor is a sign-in from this machine itself (SSH tunnel)."""
     MAX_FAILS, WINDOW, LOCK = 5, 300, 300
+    ALL_MAX_FAILS, ALL_WINDOW = 50, 3600
 
     def __init__(self):
         self.lock = threading.Lock()
         self.fails = {}   # ip -> [timestamps of recent failures]
         self.until = {}   # ip -> time the block ends
+        self.all_fails = []   # timestamps of recent failures from every address
+        self.all_until = 0
 
     def blocked(self, ip):
         with self.lock:
             left = self.until.get(ip, 0) - time.time()
-            if left > 0:
-                return int(left) + 1
-            self.until.pop(ip, None)
-            return 0
+            if left <= 0:
+                self.until.pop(ip, None)
+            if ip not in ("127.0.0.1", "::1"):
+                left = max(left, self.all_until - time.time())
+            return int(left) + 1 if left > 0 else 0
 
     MAX_TRACKED = 5000   # addresses remembered at once; stale ones are swept so memory cannot grow without end
 
@@ -423,6 +459,12 @@ class Lockout:
         with self.lock:
             if len(self.fails) + len(self.until) > self.MAX_TRACKED:
                 self._sweep(now)
+            self.all_fails = [t for t in self.all_fails if now - t < self.ALL_WINDOW] + [now]
+            if len(self.all_fails) >= self.ALL_MAX_FAILS:
+                self.all_until = now + self.LOCK
+                self.all_fails = []
+                sys.stderr.write("[dashboard] WARNING: many failed logins from several addresses; "
+                                 "new sign-ins are paused.\n")
             hits = [t for t in self.fails.get(ip, []) if now - t < self.WINDOW] + [now]
             self.fails[ip] = hits
             if len(hits) >= self.MAX_FAILS:
@@ -445,9 +487,14 @@ COOKIE = "zembo_session"
 SESSION_HOURS, REMEMBER_DAYS = 12, 30
 
 
+REVOKED = {}                   # signature -> expiry of a session that was signed out
+REVOKED_LOCK = threading.Lock()
+REVOKED_MAX = 10000
+
+
 def make_session(user, remember):
     exp = int(time.time() + (REMEMBER_DAYS * 86400 if remember else SESSION_HOURS * 3600))
-    msg = f"{user}|{exp}"
+    msg = f"{user}|{exp}|{secrets.token_hex(8)}"      # the random part makes every sign-in its own token
     sig = hmac.new(SESSION_KEY, msg.encode("utf-8"), "sha256").hexdigest()
     return f"{base64.urlsafe_b64encode(msg.encode('utf-8')).decode()}.{sig}", exp
 
@@ -457,18 +504,79 @@ def check_session(token, user):
         raw, sig = token.rsplit(".", 1)
         msg = base64.urlsafe_b64decode(raw.encode()).decode("utf-8")
         good = hmac.new(SESSION_KEY, msg.encode("utf-8"), "sha256").hexdigest()
-        name, exp = msg.rsplit("|", 1)
-        return (hmac.compare_digest(sig, good) & hmac.compare_digest(name, user)) and int(exp) > time.time()
+        name, exp, _ = msg.rsplit("|", 2)
+        with REVOKED_LOCK:
+            signed_out = sig in REVOKED
+        return (hmac.compare_digest(sig, good) & hmac.compare_digest(name, user)) and int(exp) > time.time() and not signed_out
     except Exception:
         return False
 
 
+def revoke_session(token):
+    """Signing out must end the session on the server too, not only delete the browser's copy: a
+    cookie that was copied (shared computer, log, backup) stops working at once. Forgotten after its
+    own expiry, and on restart the signing key changes anyway, so nothing needs saving."""
+    try:
+        raw, sig = token.rsplit(".", 1)
+        exp = int(base64.urlsafe_b64decode(raw.encode()).decode("utf-8").rsplit("|", 2)[1])
+    except Exception:
+        return
+    now = time.time()
+    with REVOKED_LOCK:
+        for k in [k for k, e in REVOKED.items() if e <= now]:
+            del REVOKED[k]
+        if len(REVOKED) < REVOKED_MAX:
+            REVOKED[sig] = exp
+
+
 # ---------------------------------------------------------------- HTTP
+MAX_CONN = max(10, int(ENV.get("DASHBOARD_MAX_CONN") or 200))
+
+
+class Server(ThreadingHTTPServer):
+    """One thread per connection, but never more than MAX_CONN at once: a flood of connections gets a
+    quick "503, try again" instead of exhausting the server's threads and memory."""
+    daemon_threads = True
+    request_queue_size = 128
+
+    def __init__(self, *args, **kw):
+        self.conn_slots = threading.BoundedSemaphore(MAX_CONN)
+        super().__init__(*args, **kw)
+
+    def process_request(self, request, client_address):
+        if not self.conn_slots.acquire(blocking=False):
+            try:
+                request.sendall(b"HTTP/1.1 503 Service Unavailable\r\nRetry-After: 5\r\n"
+                                b"Content-Length: 0\r\nConnection: close\r\n\r\n")
+            except OSError:
+                pass
+            self.shutdown_request(request)
+            return
+        try:
+            super().process_request(request, client_address)
+        except Exception:                     # the thread could not start: give the slot back
+            self.conn_slots.release()
+            raise
+
+    def process_request_thread(self, request, client_address):
+        try:
+            super().process_request_thread(request, client_address)
+        finally:
+            self.conn_slots.release()
+
+
 class Handler(BaseHTTPRequestHandler):
     server_version = "SiteMonitorDashboard/1.0"
     sys_version = ""          # do not announce the Python version
     timeout = 30              # a connection that sends nothing for 30 s is dropped (slow-connection attacks)
-    user = password = ""
+    user = password = password_hash = ""
+
+    def password_ok(self, user, password):
+        name_ok = hmac.compare_digest(user.encode("utf-8"), self.user.encode("utf-8"))
+        if self.password_hash:     # takes precedence over a plain password
+            salt, want = parse_hash(self.password_hash)
+            return name_ok & hmac.compare_digest(_scrypt(password, salt), want)
+        return name_ok & hmac.compare_digest(password.encode("utf-8"), self.password.encode("utf-8"))
 
     def log_message(self, fmt, *args):  # quieter console
         if "/api/" not in (args[0] if args else ""):
@@ -506,7 +614,7 @@ class Handler(BaseHTTPRequestHandler):
             u, _, p = base64.b64decode(h[6:]).decode("utf-8").partition(":")
         except Exception:
             return False
-        return hmac.compare_digest(u, self.user) & hmac.compare_digest(p, self.password)
+        return self.password_ok(u, p)
 
     def send(self, code, body, ctype="application/json; charset=utf-8", extra=None):
         # compress text responses (html/css/js/json/csv/svg): about 5x smaller over the network
@@ -526,10 +634,11 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("X-Server-UTC-Offset", str(int((time.localtime().tm_gmtoff or 0) // 60)))
         self.send_header("X-Frame-Options", "SAMEORIGIN")        # no embedding by other sites (clickjacking)
         self.send_header("Referrer-Policy", "no-referrer")
-        # Everything the app loads comes from this server. Inline scripts/styles are still allowed
-        # (the page has a small theme script and inline styles); other hosts are not.
+        # Everything the app loads comes from this server. Scripts must be files from here (no inline
+        # script or style runs, so injected markup cannot execute or restyle the page).
+        style_src = "'self' 'unsafe-inline'" if MAIL_DRAFT else "'self'"   # email HTML is styled inline
         self.send_header("Content-Security-Policy",
-                         "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; "
+                         f"default-src 'self'; script-src 'self'; style-src {style_src}; "
                          "img-src 'self' data:; font-src 'self'; connect-src 'self'; object-src 'none'; "
                          "base-uri 'self'; form-action 'self'; frame-ancestors 'self'")
         if self.headers.get("X-Forwarded-Proto") == "https":
@@ -626,7 +735,7 @@ class Handler(BaseHTTPRequestHandler):
             u, p = str(body.get("username", "")), str(body.get("password", ""))
         except (ValueError, json.JSONDecodeError):
             return self.json({"error": "Invalid request body"}, 400)
-        if hmac.compare_digest(u.encode(), self.user.encode()) & hmac.compare_digest(p.encode(), self.password.encode()):
+        if self.password_ok(u, p):
             LOCKOUT.ok(ip)
             token, exp = make_session(self.user, bool(body.get("remember")))
             age = f"; Max-Age={exp - int(time.time())}" if body.get("remember") else ""
@@ -639,6 +748,12 @@ class Handler(BaseHTTPRequestHandler):
     def logout_post(self):
         if self.headers.get("X-Zembo") != "1":
             return self.json({"error": "Missing X-Zembo header"}, 403)
+        try:
+            c = SimpleCookie(self.headers.get("Cookie", ""))
+            if COOKIE in c:
+                revoke_session(c[COOKIE].value)
+        except Exception:
+            pass
         return self.send(200, b'{"ok":true}', extra={
             "Set-Cookie": f"{COOKIE}=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0{self.secure_cookie()}"})
 
@@ -741,7 +856,8 @@ class Handler(BaseHTTPRequestHandler):
         except Exception as e:  # SMTP / network errors: logged, shown to the user
             msg = f"{type(e).__name__}: {e}"[:300]
             mail_drafts.log_send(DB_PATH, table, recipients, d["subject"], "failed", msg, self.user)
-            return self.json({"error": f"Mail could not be sent. {msg}"}, 502)
+            sys.stderr.write(f"[dashboard] mail send failed: {msg}\n")
+            return self.json({"error": "Mail could not be sent. See the server log."}, 502)
         mail_drafts.log_send(DB_PATH, table, recipients, d["subject"], "sent", None, self.user)
         return self.json({"ok": True, "recipients": recipients})
 
@@ -799,7 +915,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_GET(self):
         path = urlparse(self.path).path
-        if path in ("/login", "/login.css", "/login.js") or path.startswith("/fonts/"):
+        if path in ("/login", "/login.css", "/login.js", "/theme.js") or path.startswith("/fonts/"):
             if path == "/login" and self.session_ok():  # already signed in
                 self.send_response(302)
                 self.send_header("Location", "/")
@@ -867,19 +983,37 @@ class Handler(BaseHTTPRequestHandler):
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--host", default=ENV.get("DASHBOARD_HOST") or "0.0.0.0")
+    ap.add_argument("--host", default=ENV.get("DASHBOARD_HOST") or "127.0.0.1")
     ap.add_argument("--port", type=int, default=int(ENV.get("DASHBOARD_PORT") or 8080))
+    ap.add_argument("--hash-password", action="store_true",
+                    help="ask for a password, print the DASHBOARD_PASSWORD_HASH line for .env and exit")
     a = ap.parse_args()
+    if a.hash_password:
+        first = getpass.getpass("New dashboard password: ")
+        if len(first) < 10 or first != getpass.getpass("Repeat it: "):
+            sys.exit("Use at least 10 characters and type the same password twice.")
+        print("DASHBOARD_PASSWORD_HASH=" + hash_password(first))
+        return
     Handler.user = ENV.get("DASHBOARD_USER", "")
     Handler.password = ENV.get("DASHBOARD_PASSWORD", "")
-    if not Handler.user or not Handler.password:
-        sys.exit("DASHBOARD_USER and DASHBOARD_PASSWORD must be set in .env (login is required).")
-    if len(Handler.password) < 10 or Handler.password.lower() in ("change-me", "changeme", "password", "admin"):
+    Handler.password_hash = ENV.get("DASHBOARD_PASSWORD_HASH", "")
+    if not Handler.user or not (Handler.password or Handler.password_hash):
+        sys.exit("DASHBOARD_USER and DASHBOARD_PASSWORD (or DASHBOARD_PASSWORD_HASH) must be set in .env "
+                 "(login is required).")
+    if Handler.password_hash:
+        try:
+            parse_hash(Handler.password_hash)
+        except ValueError:
+            sys.exit("DASHBOARD_PASSWORD_HASH is not valid. Make it with: dashboard.py --hash-password")
+    elif len(Handler.password) < 10 or Handler.password.lower() in ("change-me", "changeme", "password", "admin"):
         sys.stderr.write("[dashboard] WARNING: DASHBOARD_PASSWORD is short or a well-known value. "
                          "Use a long, unique password (10+ characters).\n")
+    if a.host not in ("127.0.0.1", "::1", "localhost"):
+        sys.stderr.write("[dashboard] WARNING: reachable from the network over plain HTTP: the password and the session "
+                         "cookie travel unencrypted. Set DASHBOARD_HOST=127.0.0.1 and put HTTPS (nginx) in front.\n")
     # Bind the port first: a second copy started by mistake must fail here, before it can touch the
     # tests (start-up marks unfinished manual and automatic runs as interrupted).
-    srv = ThreadingHTTPServer((a.host, a.port), Handler)
+    srv = Server((a.host, a.port), Handler)
     global RUNNER
     RUNNER = manual_tests.Runner(
         DB_PATH, HERE, HUB, max_parallel=int(ENV.get("MANUAL_PARALLEL") or 2),
@@ -890,6 +1024,8 @@ def main():
     SCHED = autotests.Scheduler(DB_PATH, HERE, HUB, env=ENV)
     if str(ENV.get("AUTO_ENABLED", "true")).strip().lower() not in ("0", "false", "no", "off"):
         SCHED.start()
+    backup.start(DB_PATH, ENV.get("BACKUP_DIR") or HERE / "backups",
+                 keep=int(ENV.get("BACKUP_KEEP") or 7), hour=int(ENV.get("BACKUP_HOUR") or 3))
     print(f"Dashboard on http://{a.host}:{a.port}  (database: {DB_PATH}"
           f"{'' if DB_PATH.exists() else ', not created yet'})")
     try:

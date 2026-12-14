@@ -24,13 +24,31 @@ RestartSec=5
 # Stopping the service also stops any manual test it started
 KillMode=control-group
 
-# Hardening: the dashboard only needs to write inside its own folder (monitor.db, logs/)
+# Hardening: the dashboard only needs to write its data (monitor.db, logs/, backups/) in its own folder
 NoNewPrivileges=true
 PrivateTmp=true
+# More lock-downs a plain Python web service never needs (no devices, kernel settings, extra privileges):
+PrivateDevices=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+RestrictNamespaces=true
+LockPersonality=true
+CapabilityBoundingSet=
+SystemCallArchitectures=native
+# Files the service creates (monitor.db, backups, logs) are private to its account: they list the email recipients
+UMask=0077
 ProtectSystem=strict
 ReadWritePaths=@APP_DIR@
-# (ProtectHome is off on purpose: the project lives in a home folder)
-ProtectHome=false
+# The code and settings stay read-only, so a broken-into service cannot rewrite what it or cron runs
+ReadOnlyPaths=@APP_DIR@/cron
+ReadOnlyPaths=@APP_DIR@/dashboard
+ReadOnlyPaths=@APP_DIR@/deploy
+ReadOnlyPaths=@APP_DIR@/.env
+# Home folders are hidden; only the project is put back (it usually lives in one)
+ProtectHome=tmpfs
+BindPaths=@APP_DIR@
 
 [Install]
 WantedBy=multi-user.target

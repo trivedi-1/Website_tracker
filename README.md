@@ -77,11 +77,17 @@ Cron needs no restart: it runs the scripts from the same folder, so it uses the 
 user the service runs as. If `git pull` ever changes `deploy/zembo-dashboard.service`, copy it again
 (same `sed ... | sudo tee` line) and run `sudo systemctl daemon-reload`.
 
+The service cannot change its own code or `.env`. To confirm that on a server (should print `read-only`):
+
+```bash
+sudo nsenter -t "$(systemctl show -p MainPID --value zembo-dashboard)" -m test -w "$PWD/dashboard" && echo writable || echo read-only
+```
+
 Remove the service: `sudo systemctl disable --now zembo-dashboard && sudo rm /etc/systemd/system/zembo-dashboard.service`
 (code, `.env` and data are kept).
 
-Put HTTPS in front of the dashboard (it uses a password login) and set `DASHBOARD_HOST=127.0.0.1`
-in `.env`. With nginx, the live-update stream needs buffering switched off, otherwise results
+Put HTTPS in front of the dashboard (it uses a password login). It listens on `127.0.0.1` unless
+`DASHBOARD_HOST` says otherwise, so nothing on the network reaches it without a proxy. With nginx, the live-update stream needs buffering switched off, otherwise results
 only appear when the stream closes:
 
 ```nginx
@@ -135,7 +141,7 @@ dashboard service gets the same value.
 python3 cron/monitors/vipatra_monitor.py --dry-run     # check + print the email, don't send, still saves a row
 python3 cron/monitors/vipatra_monitor.py --no-email    # check only
 python3 cron/monitors/vipatra_monitor.py               # check + send email (if EMAIL_ENABLED=true)
-python3 dashboard/dashboard.py             # dashboard on http://0.0.0.0:8080 (needs .env login)
+python3 dashboard/dashboard.py             # dashboard on http://127.0.0.1:8080 (needs .env login)
 python3 cron/shared/monitor_db.py            # create/upgrade the database and print row counts
 ```
 
@@ -168,21 +174,39 @@ Safety: a slot or random time is claimed in the database before it runs (`UNIQUE
 ## Mail draft (switched off)
 The hand-written mail page is switched off (`MAIL_DRAFT_ENABLED=false`, the default); its code and stored data are kept and `MAIL_DRAFT_ENABLED=true` brings it back. On a site's page, **Draft mail** opens `#/mail/<site>`: a form (recipients, subject, a message to the reader, headline, summary) beside a live preview of the status email built from the site's latest check. Recipients can be saved per website (**Save for this site**); **Send mail** (click twice within 8 seconds to confirm) sends over the same SMTP settings as the monitor scripts and is recorded under "Sent from the dashboard". Hand-sent mails are stored in the `mail_recipients` and `mail_log` tables and never count in uptime. The scheduled emails from the 9 scripts are unchanged.
 
+## Backups
+`monitor.db` is the only copy of the check history, the test history and the email recipients. Once a day (first look after 03:00 server time) the dashboard saves a verified copy to `backups/monitor-YYYY-MM-DD.db` (next to `monitor.db`, folder mode 700, files 600) and keeps the newest 7. Settings in `.env`: `BACKUP_KEEP` (default 7, `0` = off), `BACKUP_HOUR` (default 3), `BACKUP_DIR`. The copy is made with SQLite's own backup call, so it is consistent while checks are being written. The folder is git-ignored. For safety against disk loss, also copy `backups/` to another machine now and then.
+
+**Restore:** stop the service, copy the wanted `backups/monitor-YYYY-MM-DD.db` over `monitor.db`, delete `monitor.db-wal` and `monitor.db-shm` if they exist, start the service.
+
+## Automated tests
+`tests/` holds 41 tests (Python standard library only). They use a throwaway database in a temporary folder and a fake website on this machine, so they never touch the real `monitor.db`, `.env`, logs or a running dashboard, and send no email. From the project root:
+
+```
+python3 -m unittest discover -s tests          # about 40 s (most of it is the "site that never finishes" cases)
+python3 -m unittest discover -s tests -v       # list every test
+```
+
+They cover: the scheduler (a slot runs exactly once, "missed", restart recovery, the random plan), recipient rules, the daily backup, sign-in/session/sign-out, the lock-out after wrong passwords, security headers (no inline scripts), the connection cap, search escaping, and **all 9 monitor scripts** (healthy site = online, error page = offline, a site that trickles data forever is stopped). Run them after any change, and before deploying.
+
 ## Security notes
 
 * `.env` holds the SMTP password and the dashboard login: it is git-ignored, keep it that way.
-* The dashboard has a glass sign-in page (`/login`, same ZEMBO theme, light/dark). Login sets a signed `HttpOnly` session cookie (12 h, or 30 days with "keep me signed in"); sessions reset when the dashboard restarts. HTTP Basic (`curl -u user:pass`) still works for scripts. Serve it over HTTPS (nginx example included; the cookie gets `Secure` when nginx sends `X-Forwarded-Proto: https`).
+* The dashboard has a glass sign-in page (`/login`, same ZEMBO theme, light/dark). Login sets a signed `HttpOnly` session cookie (12 h, or 30 days with "keep me signed in"); sessions reset when the dashboard restarts, and **Sign out ends the session on the server too**, so a copied cookie stops working at once. HTTP Basic (`curl -u user:pass`) still works for scripts. Serve it over HTTPS (nginx example included; the cookie gets `Secure` when nginx sends `X-Forwarded-Proto: https`).
 * The only write actions are running a test and changing the automatic-test and email-recipient settings. Tests accept only websites from `sites.py` (never a typed URL), and every change requires a custom `X-Zembo` header, which blocks cross-site requests.
-* Wrong passwords: 5 failures from one visitor within 5 minutes block that visitor for 5 minutes. The block never affects someone who is already signed in. Behind nginx the visitor is identified by the `X-Forwarded-For` header (the example above sets it); the dashboard only trusts that header when the request comes from the same machine.
-* Every page is sent with `X-Frame-Options`, `Content-Security-Policy` (only this server's own scripts, styles and images), `Referrer-Policy: no-referrer` and `nosniff`; over HTTPS also `Strict-Transport-Security`. The Python version is not announced. A connection that sends nothing for 30 s is dropped, and at most 60 live-update streams are open at once.
+* Wrong passwords: 5 failures from one visitor within 5 minutes block that visitor for 5 minutes. The block never affects someone who is already signed in. From all visitors together, 50 wrong passwords within an hour pause new sign-ins for 5 minutes (signed-in people, and a sign-in from the server itself, are not affected). Behind nginx the visitor is identified by the `X-Forwarded-For` header (the example above sets it); the dashboard only trusts that header when the request comes from the same machine.
+* Every page is sent with `X-Frame-Options`, `Content-Security-Policy` (only this server's own scripts, styles and images; inline scripts are blocked entirely, so the theme code lives in `theme.js`), `Referrer-Policy: no-referrer` and `nosniff`; over HTTPS also `Strict-Transport-Security`. The Python version is not announced. A connection that sends nothing for 30 s is dropped, and at most 60 live-update streams are open at once.
+* At most `DASHBOARD_MAX_CONN` (default 200) connections are served at once; more get a quick `503 Service Unavailable` instead of exhausting the server's threads. Tests started by the dashboard do not inherit the dashboard login settings (they never need them).
 * CSV downloads prefix any cell starting with `=`, `+`, `-` or `@` with `'`, so text sent by a monitored website cannot run as a spreadsheet formula.
-* At startup the dashboard warns (it still starts) if `DASHBOARD_PASSWORD` is shorter than 10 characters or a well-known value. `monitor.db` lists the email recipients: keep the project folder readable only by the service user (`chmod 700`).
+* At startup the dashboard warns (it still starts) if `DASHBOARD_PASSWORD` is shorter than 10 characters or a well-known value. `monitor.db` lists the email recipients: the database, logs and backups are created readable by their owner only, so cron and the dashboard must run as the same user. To keep no readable password in `.env`, use `DASHBOARD_PASSWORD_HASH` (make it with `python3 dashboard/dashboard.py --hash-password`).
 
 ## Handover status
 
 **Folder layout (read this if cron was already set up from an earlier version):** the scripts now live in `cron/monitors/` (shared helpers and logos in `cron/shared/`) and the dashboard in `dashboard/`. Cron lines must point to `<install dir>/cron/monitors/<name>_monitor.py`; `.env`, `monitor.db` and `logs/` did not move. The service file now starts `dashboard/dashboard.py` (copy the service file again, see "Deploy on a server").
 
-**What changed in the monitor scripts:** `portal_monitor.py`, `vipatra_monitor.py`, `gpi_website_monitor.py` and
+**Latest change to all 9 monitor scripts:** every network check now also has an overall time limit of 2 x `TIMEOUT` (`cron/shared/deadline.py`). Before, `TIMEOUT` only limited each single wait, so a website that sent its reply one byte at a time could keep a script running forever (checked: the old script was still running after 45 s, the new one stops after 13 s and reports OFFLINE). Nothing else in their logic changed.
+
+**Earlier change to the monitor scripts:** `portal_monitor.py`, `vipatra_monitor.py`, `gpi_website_monitor.py` and
 `central_portal_monitor.py` are unchanged. MT-MKlick, Mirror, CUGL Customer Care, CUGL DPNG Admin and CUGL Admin (Old)
 had their second test changed from page content to a login API check (same pattern as e-Notesheet/Vipatra). Central
 Portal still uses the content check because its login API could not be reached when this was added. Shared code:

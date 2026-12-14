@@ -131,7 +131,23 @@ MANUAL_RESULT = {"status": "result_status", "url": "url", "homepage_ok": "homepa
                  "check2_ok": "check2_ok", "check2_detail": "check2_detail",
                  "check2_ms": "check2_ms", "error": "error"}
 
+# Everything the monitors and the dashboard create (database, logs, backups) lists email recipients or
+# outage history: private to the account that runs them, however they were started (cron, service, hand).
+os.umask(0o077)
+
 log = logging.getLogger("monitor_db")
+
+# Settings only the dashboard needs. The monitor scripts never read them, so a test the dashboard
+# starts does not inherit them (a script's log or crash report can then never contain the login).
+DASHBOARD_ONLY_ENV = ("DASHBOARD_USER", "DASHBOARD_PASSWORD", "DASHBOARD_PASSWORD_HASH")
+
+
+def child_env(**extra):
+    """The environment for a monitor script started by the dashboard: this process's environment
+    without the dashboard login, plus `extra`."""
+    env = {k: v for k, v in os.environ.items() if k not in DASHBOARD_ONLY_ENV}
+    env.update(extra)
+    return env
 
 # (name, type) for every column except id, used to add columns missing from an older DB.
 _COL_DEFS = [(m.group(1), m.group(2)) for m in
@@ -151,6 +167,14 @@ def connect(path=None):
     con.execute("PRAGMA busy_timeout=30000")
     if is_new:
         log.info("Database not found, created new file: %s", path)
+    # it lists the email recipients: private to this account (cron and the dashboard run as the same user).
+    # Also tightens a database created before this rule.
+    for f in (path, Path(f"{path}-wal"), Path(f"{path}-shm")):
+        try:
+            if f.stat().st_mode & 0o077:
+                os.chmod(f, 0o600)
+        except OSError:
+            pass
     with con:
         existing = {r[0] for r in con.execute("SELECT name FROM sqlite_master WHERE type='table'")}
         for t in TABLES:

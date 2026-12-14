@@ -179,8 +179,8 @@ class Runner:
             self._update(run_id, status="running", step="starting", started_at=now())
             tail, killed, proc, timer = deque(maxlen=8), threading.Event(), None, None
             try:
-                env = dict(os.environ, PYTHONUNBUFFERED="1", MONITOR_DB=str(self.db_path),
-                           **{monitor_db.MANUAL_ENV: str(run_id)})
+                env = monitor_db.child_env(PYTHONUNBUFFERED="1", MONITOR_DB=str(self.db_path),
+                                           **{monitor_db.MANUAL_ENV: str(run_id)})
                 proc = subprocess.Popen([sys.executable, str(script), "--no-email"], cwd=self.base,
                                         env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                                         text=True, errors="replace", bufsize=1, start_new_session=True)

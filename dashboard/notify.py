@@ -21,6 +21,9 @@ import mail_drafts
 from sites import BY_TABLE, SITES
 
 FMT = "%Y-%m-%d %H:%M:%S"
+# Addresses reserved for examples (RFC 2606): the placeholders in .env.example. Importing them as real
+# recipients would just produce bounce-back mails, so seed() leaves them out.
+PLACEHOLDER_DOMAINS = ("example.com", "example.org", "example.net")
 
 
 @contextmanager
@@ -57,6 +60,8 @@ def seed(path, mail_to):
             try:
                 a = mail_drafts.clean_recipients([a])[0]
             except (ValueError, IndexError):
+                continue
+            if a.rsplit("@", 1)[-1] in PLACEHOLDER_DOMAINS:
                 continue
             n += _insert(con, a, "Default (.env)") is not None
         con.execute("INSERT OR REPLACE INTO auto_settings(key,value) VALUES ('notify_seeded', '1')")
