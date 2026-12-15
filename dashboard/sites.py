@@ -1,9 +1,15 @@
 """Shared list of the monitored websites (used by the dashboard).
 
-Each entry matches one *_monitor.py script and one table in monitor.db.
-To add a website: create its monitor script, add its table to monitor_db.TABLES,
-and add an entry here.
+Each built-in entry matches one *_monitor.py script and one table in monitor.db.
+Websites added on the dashboard's "Add website" page are read from monitor.db and share
+custom_monitor.py; refresh() puts them in SITES / BY_TABLE (changed in place, so every
+module that imported them sees the new list).
 """
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "cron" / "shared"))
+import monitor_db
 
 SITES = [
     {"table": "e_notesheet", "name": "e-Notesheet Portal", "org": "Aavantika Gas",
@@ -35,4 +41,18 @@ SITES = [
      "logo_bg": "#ffffff", "check": "login", "script": "cugl_old_admin_monitor.py"},
 ]
 
+BUILTIN = tuple(SITES)
 BY_TABLE = {s["table"]: s for s in SITES}
+
+
+def refresh(db_path=None):
+    added = [{"table": c["table"], "name": c["name"], "org": c["org"], "url": c["url"], "logo": "",
+              "logo_bg": "#1d4ed8", "check": "login" if c["login_url"] else "content",
+              "script": "custom_monitor.py", "args": ["--site", c["table"]], "custom": True,
+              "expect_text": c["expect_text"] or "", "login_url": c["login_url"] or "",
+              "login_expect": c["login_expect"] or ""} for c in monitor_db.custom_sites(db_path)]
+    SITES[:] = list(BUILTIN) + added
+    now = {s["table"]: s for s in SITES}
+    BY_TABLE.update(now)
+    for gone in [t for t in BY_TABLE if t not in now]:
+        BY_TABLE.pop(gone, None)

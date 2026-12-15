@@ -160,6 +160,19 @@ Exit codes of a monitor script: 0 = online, 1 = offline, 2 = email failed.
 
 See `docs/MONITORING_DOCS.md` for the details.
 
+## Adding a website from the dashboard
+
+Open **Add website**, paste the address and press **Test and add website**. It gets the same two tests as the built-in ones and then appears under Site pages, in the overview, the data explorer, manual, scheduled and random tests and Email recipients (ticked for every recipient).
+
+- **Test 1:** the homepage returns HTTP 200.
+- **Test 2:** the page still contains the expected text (its title, unless you type another). For a website with a login, give the login API address and the text it replies with: a made-up email and password are sent to it (as JSON: `email`, `username`, `password`).
+- A website that gives no reply is not added unless you press **Add it anyway**.
+- **Remove** takes an added website off the dashboard. Its saved results stay in `monitor.db`.
+- Private and internal addresses are refused. To monitor an intranet website, set `ALLOW_PRIVATE_SITES=true` in `.env`.
+- **Cron:** to test added websites from cron too, add one line: `python3 <install dir>/cron/monitors/custom_monitor.py`
+
+Restart the dashboard once after updating to this version.
+
 ## Switching a website's testing off
 
 Each site page has a **Testing on/off** switch. While it is off, that website is skipped by manual, scheduled,

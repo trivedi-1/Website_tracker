@@ -34,6 +34,12 @@ def render(*, site_name, online, checks, checked_at, link=None,
     """checks: list of (title, description, passed, [(label, value), ...]).
     intro / headline / sub are optional overrides used by the dashboard's Mail draft page;
     left as None the email is exactly what the monitor scripts have always sent."""
+    logo_row = "" if not logo_src else f"""<table cellpadding="0" cellspacing="0" role="presentation"><tr>
+        <td align="center" style="background:{logo_bg};border:1px solid {LINE};border-radius:14px;padding:14px 22px;">
+          <img src="{logo_src}" alt="{_esc(site_name)} logo" height="72"
+               style="display:block;height:72px;width:auto;max-width:220px;border:0;">
+        </td>
+      </tr></table>"""
     accent, accent_bg, accent_soft = (GREEN, GREEN_BG, GREEN_SOFT) if online else (RED, RED_BG, RED_SOFT)
     headline_default = "All systems operational" if online else "Website is down"
     sub_default = (f"{site_name} is up and every health check passed."
@@ -113,12 +119,7 @@ def render(*, site_name, online, checks, checked_at, link=None,
 
     <!-- header: logo + site -->
     <tr><td align="center" style="padding:30px 28px 18px;font-family:{FONT};">
-      <table cellpadding="0" cellspacing="0" role="presentation"><tr>
-        <td align="center" style="background:{logo_bg};border:1px solid {LINE};border-radius:14px;padding:14px 22px;">
-          <img src="{logo_src}" alt="{_esc(site_name)} logo" height="72"
-               style="display:block;height:72px;width:auto;max-width:220px;border:0;">
-        </td>
-      </tr></table>
+      {logo_row}
       <div style="font-size:22px;font-weight:700;color:{INK};margin-top:16px;">{_esc(site_name)}</div>
       {f'<div style="font-size:13px;margin-top:4px;"><a href="{_esc(link)}" style="color:#2563eb;text-decoration:none;">{_esc(link)}</a></div>' if link else ''}
     </td></tr>
@@ -172,7 +173,7 @@ def attach_html(msg, html_body, logo_file):
     """Add the HTML alternative to msg, with the site logo embedded as cid:site-logo."""
     msg.add_alternative(html_body, subtype="html")
     path = LOGO_DIR / logo_file
-    if path.exists():
+    if logo_file and path.is_file():   # websites added on the dashboard have no logo
         msg.get_payload()[-1].add_related(path.read_bytes(), maintype="image", subtype="png",
                                           cid=f"<{LOGO_CID}>", filename=path.name,
                                           disposition="inline")

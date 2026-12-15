@@ -103,7 +103,15 @@ AUTO_DDL = [
     "enabled INTEGER NOT NULL DEFAULT 1, PRIMARY KEY (recipient_id, site))",
     # websites whose testing is switched off on the dashboard: a row here means "do not test"
     "CREATE TABLE IF NOT EXISTS site_paused (site TEXT PRIMARY KEY, paused_at TEXT NOT NULL, paused_by TEXT)",
+    # websites added on the dashboard; each gets its own result table custom_<id>. Removing one only sets
+    # removed_at: its saved results stay, and its id is never used again.
+    "CREATE TABLE IF NOT EXISTS custom_sites (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, "
+    "org TEXT NOT NULL, url TEXT NOT NULL, expect_text TEXT, login_url TEXT, login_expect TEXT, "
+    "added_at TEXT, added_by TEXT, removed_at TEXT)",
 ]
+CUSTOM_PREFIX = "custom_"
+MAX_CUSTOM = 50
+ADDED_STATUS = "not sent (first test)"   # email_status of the result saved while adding a website
 MANUAL_DDL = """
     id            INTEGER PRIMARY KEY AUTOINCREMENT,
     site          TEXT    NOT NULL,
@@ -179,7 +187,10 @@ def connect(path=None):
             pass
     with con:
         existing = {r[0] for r in con.execute("SELECT name FROM sqlite_master WHERE type='table'")}
-        for t in TABLES:
+        con.execute(next(d for d in AUTO_DDL if "custom_sites" in d))
+        added = [f"{CUSTOM_PREFIX}{int(r[0])}" for r in
+                 con.execute("SELECT id FROM custom_sites WHERE removed_at IS NULL")]
+        for t in TABLES + added:
             if t not in existing:
                 con.execute(f"CREATE TABLE {t} ({COLUMNS})")
                 if not is_new:
@@ -203,6 +214,63 @@ def connect(path=None):
         for ddl in AUTO_DDL:
             con.execute(ddl)
     return con
+
+
+def custom_sites(path=None):
+    """The websites added on the dashboard (and not removed), oldest first."""
+    path = Path(path or DB_PATH)
+    if not path.exists():
+        return []
+    con = sqlite3.connect(path, timeout=30)
+    con.row_factory = sqlite3.Row
+    try:
+        rows = con.execute("SELECT * FROM custom_sites WHERE removed_at IS NULL ORDER BY id").fetchall()
+        return [dict(r, table=f"{CUSTOM_PREFIX}{r['id']}") for r in rows]
+    except sqlite3.OperationalError as e:
+        if "no such table" in str(e):
+            return []
+        raise
+    finally:
+        con.close()
+
+
+def all_tables(path=None):
+    """Every website's result table: the built-in ones and the added ones."""
+    return TABLES + [s["table"] for s in custom_sites(path)]
+
+
+def add_custom(site, user="", path=None):
+    """Register one website and create its result table. Returns the table name."""
+    con = connect(path)
+    try:
+        with con:
+            if con.execute("SELECT COUNT(*) FROM custom_sites WHERE removed_at IS NULL").fetchone()[0] >= MAX_CUSTOM:
+                raise ValueError(f"At most {MAX_CUSTOM} websites can be added.")
+            cur = con.execute(
+                "INSERT INTO custom_sites (name, org, url, expect_text, login_url, login_expect, added_at, added_by) "
+                "VALUES (?, ?, ?, ?, ?, ?, datetime('now', 'localtime'), ?)",
+                [site.get(k) for k in ("name", "org", "url", "expect_text", "login_url", "login_expect")]
+                + [user[:60]])
+            table = f"{CUSTOM_PREFIX}{cur.lastrowid}"
+    finally:
+        con.close()
+    connect(path).close()   # creates the new table
+    return table
+
+
+def remove_custom(table, path=None):
+    """Take an added website off the dashboard. Its saved results are kept."""
+    if table not in {s["table"] for s in custom_sites(path)}:
+        raise ValueError("Only a website you added can be removed.")
+    con = connect(path)
+    try:
+        with con:
+            con.execute("UPDATE custom_sites SET removed_at=datetime('now', 'localtime') WHERE id=?",
+                        (int(table[len(CUSTOM_PREFIX):]),))
+            con.execute("DELETE FROM site_paused WHERE site=?", (table,))
+            con.execute("DELETE FROM notify_map WHERE site=?", (table,))
+    finally:
+        con.close()
 
 
 def paused_sites(path=None):
@@ -231,7 +299,7 @@ def testing_off(table, path=None):
 
 
 def set_testing(table, on, user="", path=None):
-    if table not in TABLES:
+    if table not in TABLES and table not in all_tables(path):
         raise ValueError("Unknown website")
     con = connect(path)
     try:
@@ -247,7 +315,7 @@ def set_testing(table, on, user="", path=None):
 
 def save(table, record, path=None):
     """Append one run's result to the site's table (never deletes existing rows)."""
-    if table not in TABLES:
+    if table not in TABLES and table not in all_tables(path):
         raise ValueError(f"Unknown table: {table}")
     run_id = os.environ.get(MANUAL_ENV)
     if run_id:  # started from the dashboard: record on the manual run, not in cron history
@@ -293,7 +361,7 @@ if __name__ == "__main__":
     logging.basicConfig(level=logging.INFO, format="%(message)s")
     con = connect()
     print(f"Database: {DB_PATH}")
-    for t in TABLES:
+    for t in all_tables():
         n = con.execute(f"SELECT COUNT(*) FROM {t}").fetchone()[0]
         last = con.execute(f"SELECT checked_at, status FROM {t} ORDER BY id DESC LIMIT 1").fetchone()
         print(f"  {t:20s} rows={n:<5d} last={last[0] + ' ' + last[1] if last else '-'}")

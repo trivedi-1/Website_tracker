@@ -14,12 +14,17 @@ import html
 import re
 import socket
 import ssl
+import sys
 import threading
 import time
 import urllib.error
 import urllib.request
 from datetime import datetime
+from pathlib import Path
 from urllib.parse import urlsplit
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "cron" / "shared"))
+import netguard
 
 UA_MONITOR = "Mozilla/5.0 (X11; Linux x86_64) SiteMonitor/1.0"  # what the monitor scripts send
 UA_BROWSER = ("Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) "
@@ -146,14 +151,14 @@ def _tls(host, ip, port, budget):
     return _step("tls", "Secure connection (TLS)", "warn" if left is not None and left < 14 else "ok", detail, _ms(t0)), ""
 
 
-def _http(url, ua, budget):
+def _http(url, ua, budget, opener=None):
     """GET the homepage the way the monitor does (redirects followed). Returns a plain dict."""
     t0 = time.perf_counter()
     out = {"status": None, "reason": "", "ms": None, "final_url": url.split("#")[0], "headers": {},
            "title": "", "excerpt": "", "error": "", "ua": "monitor" if ua == UA_MONITOR else "browser"}
     req = urllib.request.Request(url.split("#")[0], headers={"User-Agent": ua, "Accept": "text/html,*/*;q=0.8"})
     try:
-        with urllib.request.urlopen(req, timeout=budget) as r:
+        with (opener.open if opener else urllib.request.urlopen)(req, timeout=budget) as r:
             out.update(status=r.status, reason=r.reason, final_url=r.geturl(), headers=r.headers, raw=r.read(8192))
     except urllib.error.HTTPError as e:
         try:
@@ -257,6 +262,8 @@ def _probe(site):
     port = u.port or (443 if https else 80)
     left = lambda: max(1.0, BUDGET_S - (time.perf_counter() - t_all))
     steps, http, alt, fail_kind, ip = [], None, None, "", None
+    # an added website's address was typed in by a user: its redirects must not reach internal services
+    guard = netguard.opener(netguard.private_allowed()) if site.get("custom") else None
 
     s, ips = _dns(host, port, min(STEP_S, left()))
     steps.append(s)
@@ -271,12 +278,12 @@ def _probe(site):
     elif ip:
         steps.append(_step("tls", "Secure connection (TLS)", "skipped", "This address does not use HTTPS"))
     if not any(x["status"] == "fail" for x in steps):
-        http = _http(url, UA_MONITOR, min(STEP_S + 4, left()))
+        http = _http(url, UA_MONITOR, min(STEP_S + 4, left()), guard)
         ok = http["status"] is not None
         steps.append(_step("http", "Homepage request", "ok" if ok and http["status"] < 400 else "fail",
                            (f"HTTP {http['status']} {http['reason']}".strip() if ok else http["error"] or "No reply"), http["ms"]))
         if http["status"] in (403, 406, 429, 503) and left() > 3:
-            alt = _http(url, UA_BROWSER, min(STEP_S, left()))
+            alt = _http(url, UA_BROWSER, min(STEP_S, left()), guard)
             steps.append(_step("alt", "Same request with a browser-style identity", "info",
                                (f"HTTP {alt['status']} {alt['reason']}".strip() if alt["status"] else alt["error"] or "No reply"), alt["ms"]))
     for sid, label in (("tcp", "Connection"), ("tls", "Secure connection (TLS)"), ("http", "Homepage request")):

@@ -37,6 +37,7 @@ import mimetypes
 import os
 import secrets
 import sqlite3
+import socket
 import sys
 import threading
 import time
@@ -47,13 +48,16 @@ from http.cookies import SimpleCookie
 from urllib.parse import parse_qs, urlparse
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "cron" / "shared"))  # monitor_db.py
+import add_site
 import autotests
 import backup
 import diagnose
 import monitor_db
+import netguard
 import mail_drafts
 import manual_tests
 import notify
+import sites as site_list
 from sites import BY_TABLE, SITES
 
 HERE = Path(__file__).resolve().parent.parent      # project root: .env, monitor.db, logs/
@@ -79,6 +83,8 @@ def load_env():
 
 
 ENV = load_env()
+if ENV.get("ALLOW_PRIVATE_SITES"):
+    os.environ.setdefault("ALLOW_PRIVATE_SITES", ENV["ALLOW_PRIVATE_SITES"])
 DB_PATH = Path(ENV.get("MONITOR_DB") or HERE / "monitor.db")
 SLOW_MS = int(ENV.get("DASHBOARD_SLOW_MS") or 10000)
 HUB = manual_tests.Hub()
@@ -175,7 +181,10 @@ def incidents(con, table, hours=None, limit=50):
 
 
 def site_meta(s):
-    return {k: s[k] for k in ("table", "name", "org", "url", "logo", "logo_bg", "check")}
+    out = {k: s[k] for k in ("table", "name", "org", "url", "logo", "logo_bg", "check")}
+    if s.get("custom"):
+        out.update(custom=True, expect_text=s["expect_text"])
+    return out
 
 
 def rows_total(con, table):
@@ -905,13 +914,32 @@ class Handler(BaseHTTPRequestHandler):
                 monitor_db.set_testing(site, on, self.user, DB_PATH)
                 HUB.publish({"type": "checks"})   # other open pages refresh themselves
                 return self.json({"site": site, "testing": on})
+            if parts == ["api", "sites", "add"]:
+                res = add_site.add(DB_PATH, body, self.user)
+                if res["added"]:
+                    HUB.publish({"type": "checks"})
+                return self.json(res)
+            if parts == ["api", "sites", "remove"]:
+                add_site.remove(DB_PATH, body.get("site"))
+                HUB.publish({"type": "checks"})
+                return self.json({"removed": body.get("site")})
             if parts == ["api", "diagnose"]:
                 # read-only live look at one fixed website; nothing is saved
                 if body.get("site") not in BY_TABLE:
                     return self.json({"error": "Unknown website"}, 400)
                 if body["site"] in monitor_db.paused_sites(DB_PATH):
                     return self.json({"error": "Testing is switched off for this website."}, 400)
-                return self.json(diagnose.run(BY_TABLE[body["site"]]))
+                site = BY_TABLE[body["site"]]
+                if site.get("custom"):   # diagnose connects by itself: check where the address leads first
+                    u = urlparse(site["url"])
+                    allow = netguard.private_allowed(ENV)
+                    try:
+                        found = socket.getaddrinfo(u.hostname, u.port or 443, proto=socket.IPPROTO_TCP)
+                    except OSError:
+                        found = []
+                    if any(not netguard.address_ok(f[4][0], allow) for f in found):
+                        return self.json({"error": netguard.MESSAGE + "."}, 400)
+                return self.json(diagnose.run(site))
             if parts[:2] == ["api", "mail"] and len(parts) == 3:
                 if not MAIL_DRAFT:
                     return self.json({"error": "Mail draft is turned off"}, 404)
@@ -1031,6 +1059,9 @@ def main():
     # Bind the port first: a second copy started by mistake must fail here, before it can touch the
     # tests (start-up marks unfinished manual and automatic runs as interrupted).
     srv = Server((a.host, a.port), Handler)
+    if DB_PATH.exists():
+        monitor_db.connect(DB_PATH).close()   # adds any table an older database is missing
+        site_list.refresh(DB_PATH)
     global RUNNER
     RUNNER = manual_tests.Runner(
         DB_PATH, HERE, HUB, max_parallel=int(ENV.get("MANUAL_PARALLEL") or 2),

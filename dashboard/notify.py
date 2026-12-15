@@ -79,6 +79,13 @@ def _insert(con, email, name):
     return rid
 
 
+def add_site(path, table):
+    """A newly added website is ticked for every recipient, like the built-in ones."""
+    with _db(path) as con:
+        con.execute("INSERT OR IGNORE INTO notify_map(recipient_id,site,enabled) "
+                    "SELECT id, ?, 1 FROM notify_recipients", (table,))
+
+
 def recipients_for(path, site):
     """Addresses that get the automatic-test email of one website."""
     with _db(path) as con:

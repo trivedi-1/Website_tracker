@@ -259,10 +259,11 @@ class Scheduler:
         since, count, sites = fmt(now - timedelta(hours=hours)), 0, 0
         try:
             with self._db() as con:
-                for t in monitor_db.TABLES:        # fixed list of table names, never request text
+                for t in monitor_db.all_tables(self.db_path):   # names made by this program, never request text
                     n = con.execute(f"SELECT COUNT(*) FROM {t} WHERE checked_at >= ? AND id NOT IN "
-                                    "(SELECT site_row_id FROM auto_runs WHERE site=? AND site_row_id IS NOT NULL)",
-                                    (since, t)).fetchone()[0]
+                                    "(SELECT site_row_id FROM auto_runs WHERE site=? AND site_row_id IS NOT NULL) "
+                                    "AND IFNULL(email_status, '') != ?",   # not the test made while adding it
+                                    (since, t, monitor_db.ADDED_STATUS)).fetchone()[0]
                     count += n
                     sites += 1 if n else 0
         except sqlite3.Error as e:
@@ -399,16 +400,19 @@ class Scheduler:
 
     def _exec_site(self, kind, rid, run_id, site):
         """Run one monitor script. Returns (exit code, problem text or None, last output lines)."""
-        script = self.base / "cron" / "monitors" / BY_TABLE[site]["script"]
+        info = BY_TABLE.get(site)
+        if not info:
+            return None, "This website was removed from the dashboard.", []
+        script = self.base / "cron" / "monitors" / info["script"]
         if not script.is_file():
-            return None, f"Monitor script missing: {BY_TABLE[site]['script']}", []
+            return None, f"Monitor script missing: {info['script']}", []
         to = notify.recipients_for(self.db_path, site)
         env = monitor_db.child_env(PYTHONUNBUFFERED="1", MONITOR_DB=str(self.db_path),
                                    **{monitor_db.AUTO_ENV: str(run_id)})
         env.pop(monitor_db.MANUAL_ENV, None)        # never behave like a manual test
         if to:
             env["MAIL_TO"] = ",".join(to)
-        cmd = [sys.executable, str(script), "--email" if to else "--no-email"]
+        cmd = [sys.executable, str(script), *info.get("args", []), "--email" if to else "--no-email"]
         tail, killed = deque(maxlen=8), threading.Event()
         try:
             proc = subprocess.Popen(cmd, cwd=self.base, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
@@ -596,8 +600,13 @@ class Scheduler:
             if not r:
                 return None
             runs = [dict(x) for x in con.execute("SELECT * FROM auto_runs WHERE round_id=? ORDER BY id", (rid,))]
+        removed = {}
+        if any(x["site"] not in BY_TABLE for x in runs):   # an added website that was taken off later
+            with self._db() as con:
+                removed = {f"{monitor_db.CUSTOM_PREFIX}{r['id']}": r["name"]
+                           for r in con.execute("SELECT id, name FROM custom_sites")}
         for x in runs:
-            x["site_name"] = BY_TABLE[x["site"]]["name"] if x["site"] in BY_TABLE else x["site"]
+            x["site_name"] = BY_TABLE[x["site"]]["name"] if x["site"] in BY_TABLE else removed.get(x["site"], x["site"])
         d = self._round_row(r)
         d["runs"] = runs
         return d

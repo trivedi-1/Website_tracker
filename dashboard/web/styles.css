@@ -1475,3 +1475,44 @@ html[data-theme] button.theme-toggle.corner#themeToggle .tt-opt{top:0;bottom:0;h
 .test-switch{justify-content:flex-end;margin:2px 0}
 @media (max-width:960px){.test-switch{justify-content:flex-start}}
 .paused-note{margin:0 0 14px;padding:12px 16px;border:1px solid var(--line);border-radius:10px;background:var(--st-none);color:var(--chalk)}
+
+/* ---------- Add website page ---------- */
+.logo.letter b{font:700 22px/1 var(--display);color:#fff}
+.logo.letter.lg b{font-size:38px}
+.newsite-panel{max-width:760px}
+.newsite-form{display:grid;gap:14px}
+.newsite-form .field input{width:100%}
+.add-two{display:grid;grid-template-columns:1fr 1fr;gap:14px}
+.newsite-form details{border:1px solid var(--line-soft);border-radius:10px;padding:10px 14px}
+.newsite-form summary{cursor:pointer;font-weight:600;font-size:14px}
+.newsite-form details[open] summary{margin-bottom:8px}
+.newsite-form details p{font-size:13.5px;margin-bottom:12px}
+.newsite-form details .field{margin-top:12px}
+.add-wait,.add-done{margin:14px 0}
+.add-wait{display:flex;align-items:center;gap:10px;color:var(--muted)}
+.add-done.bad,#addResult dd b.bad{color:var(--down)}
+.added-row{display:grid;grid-template-columns:auto minmax(0,1fr) auto auto;align-items:center;gap:12px;padding:10px 0;border-top:1px solid var(--line-soft)}
+.added-row span a{font-weight:600}
+.added-row small{display:block;color:var(--muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+@media(max-width:960px){
+  .add-two{grid-template-columns:1fr}
+  .newsite-form .btn-row .btn{width:100%;justify-content:center}
+  .added-row{grid-template-columns:auto minmax(0,1fr) auto}
+  .added-row .btn{grid-column:2 / -1;justify-self:start}
+}
+@media(min-width:961px){
+  .rail{grid-template-columns:auto auto auto auto auto auto auto 1fr auto}
+  .rail .brand{grid-area:1/1/2/9}
+  .rail>.nav[data-nav="add"]{grid-area:2/7}
+  .rail .rail-foot{grid-area:1/9}
+}
+@media(min-width:961px) and (max-width:1060px){.rail>.nav,.rail .nav-sub .nav{font-size:14px}}
+/* seven menu links: closer together on narrow desktop windows, so Sign out stays on screen */
+@media (min-width:961px) and (max-width:1280px){html[data-theme] .rail{column-gap:18px}}
+@media (min-width:961px) and (max-width:1110px){html[data-theme] .rail{column-gap:10px}html[data-theme] .rail .nav{font-size:13.5px}}
+/* names and addresses from the Add website page can be long, with no space to break at */
+main .site-hero>div:not(.hero-side),main .site-btn>span,main .panel-head>div,main .panel-head>div>div{min-width:0}
+main .site-hero h1,main .site-hero .meta,main .site-hero .meta *,main .plate em,main .site-btn b,main .panel-head h3,
+main .added-row a,main .add-done,main .run-list b,main .page-head h1{overflow-wrap:anywhere}
+/* the seventh link sits alone on its line on phones: keep it in the middle */
+@media (max-width:960px){.rail .nav[data-nav="add"]{margin-left:auto;margin-right:auto}}

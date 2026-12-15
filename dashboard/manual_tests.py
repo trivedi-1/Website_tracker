@@ -168,7 +168,7 @@ class Runner:
                 run = self._row(con, cur.lastrowid)
                 self._purge(con)
         self.hub.publish({"type": "run", "run": run})
-        threading.Thread(target=self._execute, args=(run["id"], site, script),
+        threading.Thread(target=self._execute, args=(run["id"], site, script, info.get("args", [])),
                          name=f"manual-{run['id']}", daemon=True).start()
         return run, True
 
@@ -180,7 +180,7 @@ class Runner:
         return [self.start(t, user) for t in on]
 
     # ---- one run, in its own thread
-    def _execute(self, run_id, site, script):
+    def _execute(self, run_id, site, script, args=()):
         with self.slots:  # at most MAX_PARALLEL tests at the same time; the rest stay "queued"
             if monitor_db.testing_off(site, self.db_path):   # switched off while it waited
                 self._update(run_id, status="interrupted", step="done", finished_at=now(),
@@ -191,7 +191,7 @@ class Runner:
             try:
                 env = monitor_db.child_env(PYTHONUNBUFFERED="1", MONITOR_DB=str(self.db_path),
                                            **{monitor_db.MANUAL_ENV: str(run_id)})
-                proc = subprocess.Popen([sys.executable, str(script), "--no-email"], cwd=self.base,
+                proc = subprocess.Popen([sys.executable, str(script), *args, "--no-email"], cwd=self.base,
                                         env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                                         text=True, errors="replace", bufsize=1, start_new_session=True)
 
@@ -245,8 +245,6 @@ class Runner:
 def watch_new_checks(hub, db_path, interval=5.0):
     """Announce {"type": "checks"} whenever cron stores a new result, so open pages refresh
     themselves. Read-only; a failed read is simply tried again on the next round."""
-    tables = list(monitor_db.TABLES)
-    sql = " UNION ALL ".join(f"SELECT IFNULL(MAX(id),0) FROM {t}" for t in tables)
     last = None
 
     def loop():
@@ -255,6 +253,8 @@ def watch_new_checks(hub, db_path, interval=5.0):
             try:
                 con = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True, timeout=10)
                 try:
+                    sql = " UNION ALL ".join(f"SELECT IFNULL(MAX(id),0) FROM {t}"
+                                             for t in monitor_db.all_tables(db_path))
                     sig = tuple(r[0] for r in con.execute(sql))
                 finally:
                     con.close()

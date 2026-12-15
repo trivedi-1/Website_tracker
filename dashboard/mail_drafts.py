@@ -114,6 +114,8 @@ def clean_fields(site, row, f):
 # ---------------------------------------------------------------- render / send
 def render_html(site, row, d, logo_src=None):
     kw = {"logo_src": logo_src} if logo_src else {}
+    if not site.get("logo"):      # a website added on the dashboard: leave the logo box out
+        kw = {"logo_src": None}
     checks = [(t, CHECK_DESC.get(t, ""), ok, rows) for t, ok, rows in _check_rows(row)]
     return email_template.render(
         site_name=site["name"], online=d["online"], checks=checks, checked_at=d["checked_at"],

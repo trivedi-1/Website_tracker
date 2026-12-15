@@ -54,7 +54,7 @@ const riskUp = p => p == null ? "" : p >= 99 ? "r-ok" : p >= 95 ? "r-warn" : "r-
 const riskMs = (ms, slow) => ms == null ? "" : ms < slow * 0.66 ? "r-ok" : ms < slow ? "r-warn" : "r-bad";
 const STATE_LABEL = { online: "Online", slow: "Attention", down: "Down", nodata: "No data", paused: "Testing off" };
 const chip = (state, cls = "") => `<span class="chip ${state} ${cls}">${STATE_LABEL[state] || state}</span>`;
-const logo = (s, cls = "") => `<span class="logo ${cls}" data-bg="${esc(s.logo_bg)}"><img src="/logos/${esc(s.logo)}" alt="" loading="lazy"></span>`;
+const logo = (s, cls = "") => `<span class="logo ${s.logo ? "" : "letter "}${cls}" data-bg="${esc(s.logo_bg)}">${s.logo ? `<img src="/logos/${esc(s.logo)}" alt="" loading="lazy">` : `<b aria-hidden="true">${esc([...s.name][0] || "?").toUpperCase()}</b>`}</span>`;
 function ballsHTML(list, n, cls = "") {
   const pad = Math.max(0, n - list.length);
   const empty = '<i class="ball empty" aria-hidden="true"></i>'.repeat(pad);
@@ -102,15 +102,17 @@ function route() {
   const [, page, arg] = location.hash.replace(/^#/, "").split("/");
   document.querySelectorAll("[data-nav]").forEach(a => a.removeAttribute("aria-current"));
   const which = page === "site" || page === "mail" ? "site" : page === "data" ? "data"
-    : page === "random" ? "random" : page === "scheduled" ? "scheduled" : page === "admin" ? "admin" : "overview";
+    : page === "random" ? "random" : page === "scheduled" ? "scheduled" : page === "admin" ? "admin" : page === "add" ? "add" : "overview";
   S.autoRefresh = null;
   document.querySelector(`[data-nav="${which}"]`).setAttribute("aria-current", "page");
   if (which === "site" && S.lastPage !== "site") openSubnav(true);
   S.lastPage = which;
   clearInterval(S.timer);
+  S.pageToken = (S.pageToken || 0) + 1;  /* a page still loading must not paint over the new one */
   if (page === "mail") return showMail(arg);
   if (which === "random" || which === "scheduled") return showAuto(which);
   if (which === "admin") return showAdminEmail();
+  if (which === "add") return showAdd();
   if (which === "site") return showSite(arg);
   if (which === "data") return showData(arg);
   return showOverview();
@@ -127,6 +129,7 @@ window.addEventListener("hashchange", () => {
 document.getElementById("refresh").addEventListener("click", () => {
   if (location.hash.startsWith("#/mail/") && S.mailHist) S.mailHist();  /* keep an unsent draft */
   else if (S.autoRefresh && AUTO_PAGES.includes(location.hash.split("/")[1])) S.autoRefresh();  /* keep unsaved settings */
+  else if (location.hash === "#/add") loadOverview().then(paintAdded, () => setLive(false, "Press Refresh to retry"));  /* keep what is typed */
   else route();
 });
 
@@ -152,10 +155,12 @@ async function loadOverview() {
 
 /* ---------- 1. overview ---------- */
 async function showOverview() {
+  const token = S.pageToken;
   if (!S.overview) main.innerHTML = `<div class="u-height-46px-width-40p skel"></div><div class="u-height-120px-margin-top-26px skel"></div><div class="u-height-520px-margin-top-30px skel"></div>`;
-  try { await loadOverview(); } catch (e) { setLive(false, "Retrying in 60 s"); main.innerHTML = errorBox(e); S.timer = setInterval(showOverview, REFRESH_MS); return; }
+  try { await loadOverview(); } catch (e) { if (token !== S.pageToken) return; setLive(false, "Retrying in 60 s"); main.innerHTML = errorBox(e); S.timer = setInterval(showOverview, REFRESH_MS); return; }
+  if (token !== S.pageToken) return;  /* the user already moved on */
   renderOverview();
-  S.timer = setInterval(async () => { if (skipWhenHidden()) return; try { await loadOverview(); renderOverview(true); } catch (e) { setLive(false, "Retrying in 60 s"); } }, REFRESH_MS);
+  S.timer = setInterval(async () => { if (skipWhenHidden()) return; try { await loadOverview(); if (token === S.pageToken) renderOverview(true); } catch (e) { setLive(false, "Retrying in 60 s"); } }, REFRESH_MS);
 }
 
 /* second check under the site name: "Login check · Pass · Invalid User." */
@@ -242,10 +247,12 @@ function tiltBoard() {
 
 /* ---------- 2. site pages with slider ---------- */
 async function showSite(table) {
-  try { if (!S.overview) await loadOverview(); } catch (e) { setLive(false, "Press Refresh to retry"); main.innerHTML = errorBox(e); return; }
+  const token = S.pageToken, gone = () => token !== S.pageToken;  /* the user has opened something else */
+  try { if (!S.overview) await loadOverview(); } catch (e) { if (gone()) return; setLive(false, "Press Refresh to retry"); main.innerHTML = errorBox(e); return; }
+  if (gone()) return;
   const list = sites();
   let idx = list.findIndex(s => s.table === table);
-  if (idx < 0) { idx = S.siteIndex; history.replaceState(null, "", `#/site/${list[idx].table}`); }
+  if (idx < 0) { idx = Math.min(S.siteIndex, list.length - 1); history.replaceState(null, "", `#/site/${list[idx].table}`); }
   const dirn = idx === S.siteIndex ? 0 : (idx > S.siteIndex ? 1 : -1);
   S.siteIndex = idx;
   const s = list[idx];
@@ -260,12 +267,14 @@ async function showSite(table) {
 
   const slide = document.getElementById("slide");
   if (dirn) { slide.classList.add(dirn > 0 ? "out-l" : "out-r"); await new Promise(r => setTimeout(r, 230)); }
+  if (gone()) return;
   slide.innerHTML = siteSkeleton(s);
   if (dirn) {
     slide.style.transition = "none"; slide.classList.remove("out-l", "out-r"); slide.classList.add(dirn > 0 ? "out-r" : "out-l");
     void slide.offsetWidth; slide.style.transition = ""; slide.classList.remove("out-l", "out-r");
   }
   await renderSite(s);
+  if (gone()) return; /* must not start a refresh timer for a page no longer shown */
   S.timer = setInterval(() => { if (!skipWhenHidden()) renderSite(s, true); }, REFRESH_MS);
 }
 
@@ -316,15 +325,17 @@ const checksText = n => !n ? "No checks yet" : `${n.toLocaleString("en-IN")} ${n
 
 async function renderSite(s, quiet) {
   const slide = document.getElementById("slide");
+  if (!slide) return;
   let d;
   try { d = await api(`/api/site/${s.table}?range=${S.range}`); setLive(true, `Updated ${hhmm(d.generated_at)} · every 60 s`); }
   catch (e) { setLive(false, "Retrying in 60 s"); if (!quiet) slide.innerHTML = errorBox(e); return; }
-  if (sites()[S.siteIndex].table !== s.table) return; // user already moved on
+  if (!slide.isConnected || sites()[S.siteIndex]?.table !== s.table) return; // user already moved on
   if (s.state !== d.state && (s.state === "paused" || d.state === "paused")) s.state = d.state; // switched elsewhere
   const k = d.kpi || {}, last = d.last;
   const checkText = s.check === "login"
     ? "Homepage must return HTTP 200 and the login API must reject an unregistered email with the expected message."
-    : "Homepage must return HTTP 200 and contain the site's expected text.";
+    : !s.custom ? "Homepage must return HTTP 200 and contain the site's expected text."
+    : s.expect_text ? `Homepage must return HTTP 200 and contain “${esc(s.expect_text)}”.` : "Homepage must return HTTP 200 and must not be blank.";
   const ranges = [["24h", "24 h"], ["7d", "7 days"], ["30d", "30 days"], ["all", "All"]];
   const fk = quiet ? focusKey(slide) : null; // a background refresh must not drop the keyboard focus
 
@@ -504,10 +515,91 @@ function drawChart(el, series, slowMs) {
   svg.addEventListener("pointerleave", () => { tip.style.opacity = 0; cross.style.display = "none"; cdot.style.display = "none"; });
 }
 
+/* ---------- add a website ---------- */
+const addField = (name, label, hint, extra = "") => `<label class="field">${label}<input name="${name}" autocomplete="off" spellcheck="false" placeholder="${esc(hint)}" ${extra}></label>`;
+
+async function showAdd() {
+  main.innerHTML = `
+    <header class="page-head"><div><h1>Add website</h1><p class="lede">Paste an address. It gets the same two tests as the others and then appears under Site pages.</p></div></header>
+    <section class="panel newsite-panel">
+      <form id="addForm" class="newsite-form" novalidate>
+        ${addField("url", "Website address", "https://www.example.com", 'inputmode="url" maxlength="500" required')}
+        <div class="add-two">
+          ${addField("name", "Name (optional)", "Taken from the page title", 'maxlength="60"')}
+          ${addField("org", "Group (optional)", "Added websites", 'maxlength="60"')}
+        </div>
+        <details>
+          <summary>Login check or page text (optional)</summary>
+          <p class="dim">Test 1 is always the homepage. Test 2 checks the page content, unless you give a login API: then a made-up email and password are sent to it and the reply must contain your text.</p>
+          ${addField("login_url", "Login API address", "https://www.example.com/api/login/", 'inputmode="url" maxlength="500"')}
+          ${addField("login_expect", "Text the login API replies with", "e.g. not registered", 'maxlength="120"')}
+          ${addField("expect_text", "Text the page must contain (without a login)", "Taken from the page title", 'maxlength="120"')}
+        </details>
+        <div class="btn-row"><button class="btn gold" type="submit" id="addGo">Test and add website</button></div>
+      </form>
+      <div id="addResult" aria-live="polite"></div>
+    </section>
+    <section class="u-margin-top-20px panel"><div class="panel-head"><div><h3>Websites you added</h3><p>Removing one keeps its saved results in the database</p></div></div><div id="addedList"></div></section>`;
+  const form = document.getElementById("addForm"), out = document.getElementById("addResult"), go = document.getElementById("addGo");
+
+  const submit = async force => {
+    const body = Object.fromEntries(new FormData(form));
+    body.force = force;
+    go.disabled = true;
+    out.innerHTML = `<p class="add-wait">${spin()}Running the two tests… this can take up to a minute.</p>`;
+    try {
+      const d = await postJSON("/api/sites/add", body);
+      if (!out.isConnected) return;
+      const r = d.record;
+      const test = (n, label, ok, text) => `<div><dt>Test ${n} · ${label}</dt><dd><b class="${ok ? "ok" : "bad"}">${ok ? "Pass" : "Fail"}</b> · ${esc(text)}</dd></div>`;
+      const facts = `<dl class="mt-facts">
+        ${test(1, "Homepage", r.homepage_ok, r.http_code ? `HTTP ${r.http_code} ${r.http_reason || ""} · ${fmtMs(r.response_ms)} ms` : r.error || r.http_reason)}
+        ${test(2, d.second.type === "login" ? "Login check" : "Page content check", r.check2_ok, d.second.message)}
+      </dl>`;
+      if (d.added) {
+        out.innerHTML = `${facts}<p class="add-done"><b>${esc(d.name)}</b> was added. It is ${r.status === "ONLINE" ? "online" : "down"} right now.</p><div class="btn-row"><a class="btn gold" href="#/site/${d.table}">Open its page</a></div>`;
+        form.reset();
+        await loadOverview(); paintAdded();
+      } else {
+        out.innerHTML = `${facts}<p class="add-done bad">The website did not reply, so it was not added. Check the address. If the site is just down, you can add it anyway.</p><div class="btn-row"><button type="button" class="btn" id="addAnyway">Add it anyway</button></div>`;
+        document.getElementById("addAnyway").onclick = () => submit(true);
+      }
+    } catch (e) {
+      out.innerHTML = `<p class="add-done bad" role="alert">${esc(e.message)}</p>`;
+    } finally { go.disabled = false; }
+  };
+  form.addEventListener("submit", e => { e.preventDefault(); submit(false); });
+
+  try { await loadOverview(); } catch (e) { setLive(false, "Press Refresh to retry"); }
+  paintAdded();
+}
+
+function paintAdded() {
+  const box = document.getElementById("addedList");
+  if (!box) return;
+  const list = sites().filter(s => s.custom);
+  box.innerHTML = list.length ? list.map(s => `
+    <div class="added-row">${logo(s)}<span><a href="#/site/${s.table}">${esc(s.name)}</a><small>${esc(s.url)}</small></span>${chip(s.state)}<button type="button" class="btn" data-remove="${s.table}" aria-label="Remove ${esc(s.name)}">Remove</button></div>`).join("")
+    : `<p class="dim">None yet.</p>`;
+  box.querySelectorAll("[data-remove]").forEach(b => b.onclick = async () => {
+    if (!b.dataset.armed) {          /* a second click within 5 s confirms */
+      b.dataset.armed = "1"; b.textContent = "Click again to remove";
+      setTimeout(() => { delete b.dataset.armed; b.textContent = "Remove"; }, 5000);
+      return;
+    }
+    b.disabled = true;
+    try { await postJSON("/api/sites/remove", { site: b.dataset.remove }); await loadOverview(); paintAdded(); }
+    catch (e) { b.disabled = false; b.textContent = `Could not remove: ${e.message}`; }
+  });
+}
+
 /* ---------- 3. data explorer ---------- */
 async function showData(table) {
-  try { if (!S.overview) await loadOverview(); } catch (e) { setLive(false, "Press Refresh to retry"); main.innerHTML = errorBox(e); return; }
+  const token = S.pageToken;
+  try { if (!S.overview) await loadOverview(); } catch (e) { if (token !== S.pageToken) return; setLive(false, "Press Refresh to retry"); main.innerHTML = errorBox(e); return; }
+  if (token !== S.pageToken) return;
   const list = sites();
+  if (S.data.table && !list.some(s => s.table === S.data.table)) S.data.table = null;
   if (!table || !list.some(s => s.table === table)) { history.replaceState(null, "", `#/data/${S.data.table || list[0].table}`); table = S.data.table || list[0].table; }
   if (S.data.table !== table) Object.assign(S.data, { table, page: 1 });
 
@@ -831,12 +923,25 @@ let refreshTimer = null;
 function scheduleRefresh() {
   clearTimeout(refreshTimer);
   refreshTimer = setTimeout(async () => {
-    const page = location.hash.split("/")[1];
+    const page = location.hash.split("/")[1], token = S.pageToken;
     try {
-      if (page === "site") { await loadOverview(); renderRailSites(); const s = sites()[S.siteIndex]; if (s) renderSite(s, true); }
+      if (page === "site") {
+        const shown = location.hash.split("/")[2];
+        await loadOverview();
+        if (token !== S.pageToken) return;
+        const i = sites().findIndex(x => x.table === shown);
+        if (i < 0) return route();
+        S.siteIndex = i; renderSite(sites()[i], true);
+      }
       else if (page === "mail") { await loadOverview(); S.mailHist?.(); }  /* never redraw over a draft being edited */
-      else if (AUTO_PAGES.includes(page)) autoSoon();
-      else if (page !== "data") { await loadOverview(); renderOverview(true); }
+      else if (page === "add") { await loadOverview(); paintAdded(); }  /* keep what is being typed */
+      else if (AUTO_PAGES.includes(page)) { autoSoon(); await loadOverview(); }  /* the menu lists the websites too */
+      else if (page === "data") {  /* redraw only if a website was added or removed: filters keep the focus */
+        const before = sites().map(x => x.table).join();
+        await loadOverview();
+        if (token === S.pageToken && sites().map(x => x.table).join() !== before) route();
+      }
+      else { await loadOverview(); if (token === S.pageToken) renderOverview(true); }
     } catch (e) { /* the 60 s refresh will try again */ }
   }, 1500);
 }
@@ -847,12 +952,19 @@ function onRun(r) {
 }
 function connectLive() {
   if (!window.EventSource) return;
-  const es = new EventSource("/api/events");
-  es.addEventListener("hello", () => { S.liveOk = true; syncRuns(document.getElementById("manual") ? sites()[S.siteIndex]?.table : null); });
-  es.addEventListener("run", e => onRun(JSON.parse(e.data).run));
-  es.addEventListener("checks", scheduleRefresh);
-  es.addEventListener("auto", () => { autoSoon(); if (!AUTO_PAGES.includes(location.hash.split("/")[1])) scheduleRefresh(); });
-  es.onerror = () => { S.liveOk = false; }; // the browser reconnects by itself
+  let es;
+  const open = () => {
+    es = new EventSource("/api/events");
+    es.addEventListener("hello", () => { S.liveOk = true; syncRuns(document.getElementById("manual") ? sites()[S.siteIndex]?.table : null); });
+    es.addEventListener("run", e => onRun(JSON.parse(e.data).run));
+    es.addEventListener("checks", scheduleRefresh);
+    es.addEventListener("auto", () => { autoSoon(); if (!AUTO_PAGES.includes(location.hash.split("/")[1])) scheduleRefresh(); });
+    es.onerror = () => { S.liveOk = false; }; // the browser reconnects by itself
+  };
+  open();
+  /* a page kept in the back/forward history must let its connection go: browsers allow six per server */
+  window.addEventListener("pagehide", () => es.close());
+  window.addEventListener("pageshow", e => { if (e.persisted) { open(); scheduleRefresh(); } });
 }
 /* every second: tick the timers, and if the live stream is down keep polling while a test runs */
 setInterval(() => {
@@ -1240,7 +1352,7 @@ function bindScheduledForm(d, msg, done) {
 }
 /* Shown on the Scheduled and Random pages when checks that did not come from this scheduler were saved recently. */
 const cronWarnHTML = sc => sc && sc.enabled && sc.other_checks && sc.other_checks.count
-  ? `<p class="auto-warn">${tagHTML(["warn", "Is cron also running?"])} ${sc.other_checks.count} ${sc.other_checks.count === 1 ? "check" : "checks"} on ${sc.other_checks.sites} ${sc.other_checks.sites === 1 ? "website" : "websites"} ${sc.other_checks.count === 1 ? "was" : "were"} saved in the last 24 hours without this scheduler (cron or a script run by hand). If cron also runs the 9 scripts, every website is tested twice and the emails are doubled: use cron or these pages, not both.</p>` : "";
+  ? `<p class="auto-warn">${tagHTML(["warn", "Is cron also running?"])} ${sc.other_checks.count} ${sc.other_checks.count === 1 ? "check" : "checks"} on ${sc.other_checks.sites} ${sc.other_checks.sites === 1 ? "website" : "websites"} ${sc.other_checks.count === 1 ? "was" : "were"} saved in the last 24 hours without this scheduler (cron or a script run by hand). If cron also runs the monitor scripts, every website is tested twice and the emails are doubled: use cron or these pages, not both.</p>` : "";
 function scheduledStatusHTML(d) {
   const sc = d.scheduler, last = d.last;
   return `<div class="panel-head"><div><h3>Scheduler</h3><p>Runs inside the dashboard service, so no cron job is needed.</p></div>${schedulerBadge(sc)}</div>
