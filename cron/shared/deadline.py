@@ -36,3 +36,14 @@ def disarm():
             signal.setitimer(signal.ITIMER_REAL, 0)
         except (ValueError, OSError):
             pass
+
+
+def longest_run(timeout, email=False):
+    """Seconds a healthy monitor script may need at most: two tests, each tried twice with a limit of
+    2 x timeout and a 5 s pause, plus start-up, plus (email) an email that needs its second try. Whoever
+    starts a script must not stop it sooner, or a website that hangs would leave no result and no alert."""
+    try:
+        timeout = max(1.0, float(timeout))
+    except (TypeError, ValueError):
+        timeout = 15.0
+    return int(8 * timeout + 10 + 10 + (100 if email else 0))

@@ -214,7 +214,13 @@ class Scheduler:
                 "passed=(SELECT COUNT(*) FROM auto_runs r WHERE r.round_id=auto_rounds.id AND r.status='passed'), "
                 "failed=(SELECT COUNT(*) FROM auto_runs r WHERE r.round_id=auto_rounds.id "
                 "AND r.status IN ('failed','error')) WHERE status='running'", (now,))
-            cutoff = fmt(self.clock() - timedelta(days=self.keep_days))
+        self._purge()
+
+    def _purge(self):
+        """Delete history older than AUTO_KEEP_DAYS: at start-up and then once a day."""
+        self._purged = self.clock().date()
+        cutoff = fmt(self.clock() - timedelta(days=self.keep_days))
+        with self._db() as con:
             con.execute("DELETE FROM auto_runs WHERE round_id IN "
                         "(SELECT id FROM auto_rounds WHERE planned_for < ?)", (cutoff,))
             con.execute("DELETE FROM auto_rounds WHERE planned_for < ?", (cutoff,))
@@ -243,6 +249,11 @@ class Scheduler:
     def tick(self, now=None):
         now = now or self.clock()
         self.last_tick = now
+        if self.clock().date() != self._purged:
+            try:
+                self._purge()
+            except sqlite3.Error as e:
+                _log(f"old history could not be deleted: {e}")
         for name, fn in (("scheduled", self._scheduled_tick), ("random", self._random_tick)):
             try:
                 fn(now)
@@ -271,11 +282,20 @@ class Scheduler:
         self._other = (now, {"count": count, "sites": sites})
         return self._other[1]
 
+    def alive(self, now=None):
+        """The scheduler thread is there and has looked at the clock within the last minute."""
+        now = now or self.clock()
+        return bool(self.thread and self.thread.is_alive() and self.last_tick is not None
+                    and (now - self.last_tick).total_seconds() < TICK_SECONDS * 6)
+
+    def any_enabled(self):
+        """Will any automatic test run by itself?"""
+        sch, rnd = self._get("scheduled"), self._get("random")
+        return self.started and bool((sch["enabled"] and any(s["enabled"] for s in sch["slots"])) or rnd["enabled"])
+
     def status(self, now=None):
         now = now or self.clock()
-        alive = bool(self.thread and self.thread.is_alive())
-        fresh = self.last_tick is not None and (now - self.last_tick).total_seconds() < TICK_SECONDS * 6
-        return {"enabled": self.started, "running": alive and fresh, "other_checks": self.other_checks(now),
+        return {"enabled": self.started, "running": self.alive(now), "other_checks": self.other_checks(now),
                 "last_tick": fmt(self.last_tick) if self.last_tick else None,
                 "last_tick_s": int((now - self.last_tick).total_seconds()) if self.last_tick else None,
                 "grace_min": int(self.grace.total_seconds() // 60),

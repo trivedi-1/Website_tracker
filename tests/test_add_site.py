@@ -212,8 +212,9 @@ class AddSite(unittest.TestCase):
                    ALLOW_PRIVATE_SITES="true")
         args = mock.Mock(email=True, dry_run=False)
         with mock.patch("smtplib.SMTP") as smtp, mock.patch.object(monitor_db, "DB_PATH", self.db):
+            smtp.return_value.send_message.return_value = {}
             self.assertEqual(custom_monitor.monitor(site, cfg, args), 0)
-        msg = smtp.return_value.__enter__.return_value.send_message.call_args[0][0]
+        msg = smtp.return_value.send_message.call_args[0][0]
         self.assertEqual(msg["To"], "a@b.co")
         sender = msg["From"].addresses[0]
         self.assertEqual((sender.display_name, sender.addr_spec), ("Caf\u00e9 North Monitor", "u@b.co"))

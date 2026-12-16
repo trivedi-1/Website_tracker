@@ -8,8 +8,8 @@ logic. Nothing is re-implemented here.
 How it stays independent of cron and of the dashboard:
   * The script is started with --no-email, so a manual test never sends an email.
   * ZEMBO_MANUAL_RUN=<id> tells monitor_db.save() to fill that run's row in the
-    manual_runs table instead of adding a row to the site's cron history, so manual
-    tests never change uptime numbers.
+    manual_runs table instead of adding a row to the site's cron history. The dashboard
+    counts both in uptime, averages and the chart; outages are built from that history only.
   * Cron's own locking is not used, so a manual test can never make a scheduled run skip.
   * At most MAX_PARALLEL tests run at once, one per site; a hung script is killed after
     TIMEOUT seconds.

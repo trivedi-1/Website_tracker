@@ -226,7 +226,7 @@ The dashboard can run any website's check on demand ("Test now" on each overview
 | `running` | The script is running. `step` is `starting` → `test1` → `test2` (taken from the script's own log lines) |
 | `passed` | Script finished and the site is ONLINE (both tests passed) |
 | `failed` | Script finished and the site is OFFLINE (a test failed) |
-| `error` | The script crashed, could not start, or was stopped after `MANUAL_TIMEOUT` (default 120 s); `error` holds the reason |
+| `error` | The script crashed, could not start, or was stopped after `MANUAL_TIMEOUT` (default 120 s, never less than the script needs for the current `TIMEOUT`); `error` holds the reason |
 | `interrupted` | The dashboard restarted while the test was running (marked at start-up) |
 
 One test per website at a time: pressing the button again while one is queued or running returns that run (no duplicate).

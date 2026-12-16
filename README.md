@@ -14,7 +14,7 @@ Four independent parts share one codebase and one database file (`monitor.db`):
 | **Manual testing** | "Run test now" / "Test all websites" in the dashboard. Runs the **same scripts** on demand and shows live progress and the result. | Started by the dashboard, one short-lived process per test (`dashboard/manual_tests.py`) |
 
 They are independent: stopping the dashboard does not stop cron or its emails (but it does pause the automatic tests, which live in the dashboard); a manual test
-never sends an email, never adds a row to the cron history (so it never changes uptime), and
+never sends an email, never adds a row to the cron history (the dashboard still counts it in uptime and averages, not in outages), and
 uses no cron lock (so it can never make a scheduled run skip).
 
 ## Files
@@ -95,6 +95,7 @@ location / {
     proxy_pass http://127.0.0.1:8080;
     proxy_set_header Host $host;
     proxy_set_header X-Forwarded-For $remote_addr;      # the real visitor: failed-login lockout is per visitor
+    proxy_read_timeout 300s;                            # "Add website" answers after its two tests, which can take minutes
     proxy_set_header X-Forwarded-Proto $scheme;         # makes the session cookie Secure over HTTPS
 }
 location = /api/events {            # live updates (Server-Sent Events)
@@ -155,7 +156,7 @@ Exit codes of a monitor script: 0 = online, 1 = offline, 2 = email failed.
   pushed to every open browser (Server-Sent Events).
 * States: `queued`, `running`, `passed`, `failed`, `error` (script crashed or timed out),
   `interrupted` (dashboard restarted mid-test).
-* Limits (in `.env`): `MANUAL_PARALLEL` (2), `MANUAL_TIMEOUT` (120 s), `MANUAL_KEEP_DAYS` (90).
+* Limits (in `.env`): `MANUAL_PARALLEL` (2), `MANUAL_TIMEOUT` (120 s, raised by itself when `TIMEOUT` needs longer), `MANUAL_KEEP_DAYS` (90).
 * One test per website at a time: pressing again while one is running just shows that one.
 
 See `docs/MONITORING_DOCS.md` for the details.
@@ -199,10 +200,10 @@ The hand-written mail page is switched off (`MAIL_DRAFT_ENABLED=false`, the defa
 **Restore:** stop the service, copy the wanted `backups/monitor-YYYY-MM-DD.db` over `monitor.db`, delete `monitor.db-wal` and `monitor.db-shm` if they exist, start the service.
 
 ## Automated tests
-`tests/` holds 41 tests (Python standard library only). They use a throwaway database in a temporary folder and a fake website on this machine, so they never touch the real `monitor.db`, `.env`, logs or a running dashboard, and send no email. From the project root:
+`tests/` holds 76 tests (Python standard library only). They use a throwaway database in a temporary folder and a fake website on this machine, so they never touch the real `monitor.db`, `.env`, logs or a running dashboard, and send no email. From the project root:
 
 ```
-python3 -m unittest discover -s tests          # about 40 s (most of it is the "site that never finishes" cases)
+python3 -m unittest discover -s tests          # about 90 s (most of it is the "site that never finishes" cases)
 python3 -m unittest discover -s tests -v       # list every test
 ```
 
@@ -248,6 +249,6 @@ Tested (on a copy of the database, real websites, a real browser):
 
 **Known limits**
 * Time zones: the database stores the server's local clock. Every page reads it using the server's UTC offset (sent in the `X-Server-UTC-Offset` header), so "ago" and the times are right even with a UTC server and people in IST (checked). The Scheduled test, Random test and Email recipients pages always show India time. The data explorer shows the stored values as they are and says "times are server time (UTC+00:00)" when the server's clock differs from the browser's. Only a change of daylight-saving time between a row and now could shift an old row by an hour; India and UTC have none.
-* Nothing alerts anyone if the whole server or cron stops; an external heartbeat could be added later.
-* Manual results are stored separately. The newest check, scheduled or manual, sets a website's current status and appears in its history squares; uptime, averages, the chart and outages count scheduled checks only.
+* Nothing on this server can tell you that the server itself is down. Point any outside uptime service at `https://<your dashboard>/healthz` (no login): it answers `200 {"ok": true}`, or `503` when the database cannot be read or the automatic-test scheduler has stopped.
+* Manual results are stored separately. The newest check, scheduled or manual, sets a website's current status and appears in its history squares; uptime, averages and the chart count both, outages are built from scheduled checks only.
 * The first run of `monitor_db.py` on an existing database switches it to WAL mode (extra `-wal`/`-shm` files appear next to it).

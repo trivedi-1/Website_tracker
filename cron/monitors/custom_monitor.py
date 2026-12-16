@@ -20,7 +20,6 @@ import json
 import logging
 import os
 import re
-import smtplib
 import socket
 import ssl
 import sys
@@ -35,6 +34,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "shared"))
 import deadline
 import email_template
+import mailer
 import monitor_db
 import netguard
 
@@ -251,11 +251,7 @@ def send_email(subject, body, cfg, html_body, name):
     msg["To"] = ", ".join(recipients)
     msg.set_content(body)
     msg.add_alternative(html_body, subtype="html")
-    with smtplib.SMTP(cfg["SMTP_HOST"], int(cfg["SMTP_PORT"]), timeout=30) as s:
-        s.starttls(context=ssl.create_default_context())
-        s.login(cfg["SMTP_USER"], cfg["SMTP_PASSWORD"])
-        s.send_message(msg)
-    return recipients
+    return mailer.deliver(cfg, msg, recipients, log)
 
 
 # ---------------------------------------------------------------- main

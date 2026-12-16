@@ -24,7 +24,6 @@ import base64
 import json
 import logging
 import os
-import smtplib
 import socket
 import ssl
 import sys
@@ -39,6 +38,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "shared"))  # monitor_db.py, email_template.py
 import deadline
 import email_template
+import mailer
 import monitor_db
 
 HERE = Path(__file__).resolve().parent.parent.parent  # project root (.env, logs/, monitor.db live there)
@@ -272,11 +272,7 @@ def send_email(subject, body, cfg, html_body=None):
     msg.set_content(body)
     if html_body:
         email_template.attach_html(msg, html_body, LOGO_FILE)
-    with smtplib.SMTP(cfg["SMTP_HOST"], int(cfg["SMTP_PORT"]), timeout=30) as s:
-        s.starttls(context=ssl.create_default_context())
-        s.login(cfg["SMTP_USER"], cfg["SMTP_PASSWORD"])
-        s.send_message(msg)
-    return recipients
+    return mailer.deliver(cfg, msg, recipients, log)
 
 
 # ---------------------------------------------------------------- main

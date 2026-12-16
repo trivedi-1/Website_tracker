@@ -135,7 +135,7 @@ def render(*, site_name, online, checks, checked_at, link=None,
                           text-align:center;font-size:24px;font-weight:700;">{icon}</div>
             </td>
             <td valign="middle">
-              <div style="font-size:20px;font-weight:700;color:{accent};">{headline}</div>
+              <div style="font-size:20px;font-weight:700;color:{accent};">{_esc(headline)}</div>
               <div style="font-size:14px;color:#334155;margin-top:4px;line-height:1.45;">{_esc(sub)}</div>
             </td>
           </tr></table>

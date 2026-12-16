@@ -2,8 +2,11 @@
 """Website monitoring dashboard (Python 3 standard library only).
 
 Serves the web app in dashboard/web/ and a JSON API over monitor.db. Monitoring data is only
-ever READ. The one write action is the manual test (see manual_tests.py), which stores its
-result in the separate manual_runs table and never touches the cron history.
+ever READ here. Manual tests (manual_tests.py) store their results in the separate manual_runs table;
+uptime, averages and the chart count them together with the scheduled checks, outages do not.
+
+GET /healthz needs no login and answers 200 {"ok": true}, or 503 when the database cannot be read or the
+automatic-test scheduler has stopped: point an outside uptime service at it to hear about a dead server.
 
   python3 dashboard/dashboard.py                 # http://127.0.0.1:8080 (login required)
   python3 dashboard/dashboard.py --port 9000
@@ -51,6 +54,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "cron" / "shared
 import add_site
 import autotests
 import backup
+import deadline
 import diagnose
 import monitor_db
 import netguard
@@ -134,8 +138,7 @@ def uptime(con, table, hours=None):
 
 def latest_checks(con, table, n):
     """The newest n finished checks of a site, scheduled and manual together, newest first.
-    Used for the current status, the history squares and "Recent checks". Uptime, averages,
-    the chart and outages still count scheduled checks only."""
+    Used for the current status, the history squares and "Recent checks"."""
     rows = [dict(r, source="scheduled") for r in
             con.execute(f"SELECT * FROM {table} ORDER BY id DESC LIMIT ?", (n,))]
     if has_table(con, "manual_runs"):
@@ -154,9 +157,19 @@ def balls(checks):
             for r in reversed(checks)]
 
 
-def incidents(con, table, hours=None, limit=50):
+def open_incident(con, table):
+    """The outage going on now, or None. Looks only at the checks after the last good one: the overview
+    asks this for every website, so it must not read the whole history each time."""
+    ok = con.execute(f"SELECT id FROM {table} WHERE status = 'ONLINE' ORDER BY id DESC LIMIT 1").fetchone()
+    found = incidents(con, table, limit=1, after=ok["id"] if ok else 0)
+    return found[0] if found else None
+
+
+def incidents(con, table, hours=None, limit=50, after=None):
     """Consecutive OFFLINE checks grouped into outages, newest first."""
     where, args = ("WHERE checked_at >= ?", (since(hours),)) if hours else ("", ())
+    if after is not None:
+        where, args = "WHERE id > ?", (after,)
     rows = con.execute(f"SELECT checked_at, status, http_code, http_reason, error, check2_detail "
                        f"FROM {table} {where} ORDER BY id", args).fetchall()
     out, cur = [], None
@@ -206,14 +219,13 @@ def api_overview():
             t = s["table"]
             checks = latest_checks(con, t, 30)
             last = checks[0] if checks else None
-            inc = incidents(con, t, limit=1)
             item.update(
                 last=last,
                 state=state_of(last) if last else "nodata",
                 day=uptime(con, t, 24), week=uptime(con, t, 24 * 7),
                 balls=balls(checks),
                 total=rows_total(con, t),
-                open_incident=inc[0] if inc and inc[0]["ongoing"] else None)
+                open_incident=open_incident(con, t))
         item["testing"] = s["table"] not in off
         if not item["testing"]:   # history stays; it just stops counting as online or down
             item.update(state="paused", open_incident=None)
@@ -221,7 +233,8 @@ def api_overview():
     if con:
         con.close()
     return {"generated_at": datetime.now().strftime(FMT), "slow_ms": SLOW_MS,
-            "db_exists": DB_PATH.exists(), "sites": sites, "features": {"mail_draft": MAIL_DRAFT}}
+            "db_exists": DB_PATH.exists(), "sites": sites, "features": {"mail_draft": MAIL_DRAFT},
+            "auto_on": SCHED.any_enabled() if SCHED else False}
 
 
 def uptime_empty():
@@ -317,7 +330,7 @@ def api_mail(table):
 
 def rows_relation(con, table, source=""):
     """The rows the data explorer reads: scheduled checks and/or finished manual tests of one site,
-    in one shape. Manual tests stay out of uptime, the chart and outages; they are only listed here."""
+    in one shape. Also the base of uptime, the averages and the chart."""
     parts, args = [], []
     if source != "manual":
         parts.append("SELECT " + _REL_COLS.format(id="id", at="checked_at", st="status", em="email_status",
@@ -369,6 +382,11 @@ def whole(q, key, default):
         raise ValueError(f"'{key}' must be a whole number") from None
 
 
+def whole_id(text):
+    """A row id from the address. Larger than any SQLite id means "no such row", not an error."""
+    return min(int(text), 2 ** 63 - 1)
+
+
 def api_rows(table, q):
     if table not in BY_TABLE:
         return None
@@ -415,8 +433,12 @@ def rows_csv(table, q):
 
 
 # ---------------------------------------------------------------- password
+_scrypt_slots = threading.Semaphore(4)   # 16 MB of memory each: a burst of sign-ins must not use it all
+
+
 def _scrypt(password, salt):
-    return hashlib.scrypt(password.encode("utf-8"), salt=salt, n=2 ** 14, r=8, p=1)
+    with _scrypt_slots:
+        return hashlib.scrypt(password.encode("utf-8"), salt=salt, n=2 ** 14, r=8, p=1)
 
 
 def hash_password(password):
@@ -524,7 +546,7 @@ def check_session(token, user):
         name, exp, _ = msg.rsplit("|", 2)
         with REVOKED_LOCK:
             signed_out = sig in REVOKED
-        return (hmac.compare_digest(sig, good) & hmac.compare_digest(name, user)) and int(exp) > time.time() and not signed_out
+        return (hmac.compare_digest(sig, good) & hmac.compare_digest(name.encode("utf-8"), user.encode("utf-8"))) and int(exp) > time.time() and not signed_out
     except Exception:
         return False
 
@@ -596,8 +618,10 @@ class Handler(BaseHTTPRequestHandler):
         return name_ok & hmac.compare_digest(password.encode("utf-8"), self.password.encode("utf-8"))
 
     def log_message(self, fmt, *args):  # quieter console
-        if "/api/" not in (args[0] if args else ""):
-            sys.stderr.write("%s %s\n" % (self.address_string(), fmt % args))
+        # args[0] is an HTTPStatus, not text, when the request itself was refused
+        if "/api/" not in str(args[0] if args else "") and not getattr(self, "path", "").startswith("/healthz"):
+            line = "".join(c if c.isprintable() else "?" for c in fmt % args)   # no terminal codes in the log
+            sys.stderr.write("%s %s\n" % (self.address_string(), line))
 
     def client_ip(self):
         """The caller's address. Behind a reverse proxy on this machine every request arrives from
@@ -673,7 +697,8 @@ class Handler(BaseHTTPRequestHandler):
         for k, v in (extra or {}).items():
             self.send_header(k, v)
         self.end_headers()
-        self.wfile.write(body)
+        if self.command != "HEAD":
+            self.wfile.write(body)
 
     def json(self, data, code=200):
         self.send(code, json.dumps(data).encode("utf-8"))
@@ -713,7 +738,8 @@ class Handler(BaseHTTPRequestHandler):
             self.send_header("Retry-After", str(wait))
             self.send_header("Content-Length", str(len(body)))
             self.end_headers()
-            self.wfile.write(body)
+            if self.command != "HEAD":
+                self.wfile.write(body)
             return False
         if self.authorised():
             LOCKOUT.ok(ip)
@@ -722,7 +748,7 @@ class Handler(BaseHTTPRequestHandler):
             LOCKOUT.fail(ip)
         # Not signed in: pages go to the login page; API calls get a plain 401 (no browser pop-up)
         path = urlparse(self.path).path
-        if path.startswith("/api/") or self.command != "GET":
+        if path.startswith("/api/") or self.command not in ("GET", "HEAD"):
             self.json({"error": "Login required"}, 401)
             return False
         self.send_response(302)
@@ -798,9 +824,11 @@ class Handler(BaseHTTPRequestHandler):
         try:
             send("retry: 3000\n\n")
             send("event: hello\ndata: {}\n\n")
-            seq = HUB.seq
+            seq, by_cookie = HUB.seq, self.session_ok()
             while True:
                 evs, seq = HUB.wait(seq, 15)
+                if by_cookie and not self.session_ok():   # signed out or expired: this stream ends too
+                    return
                 for _, e in evs:
                     send(f"event: {e['type']}\ndata: {json.dumps(e)}\n\n")
                 if not evs:
@@ -816,7 +844,7 @@ class Handler(BaseHTTPRequestHandler):
         if len(parts) == 3 and parts[2] in ("scheduled", "random"):
             return self.json(SCHED.state(parts[2]))
         if len(parts) == 4 and parts[2] == "round" and parts[3].isdigit():
-            d = SCHED.round_detail(int(parts[3]))
+            d = SCHED.round_detail(whole_id(parts[3]))
             return self.json(d) if d else self.json({"error": "Unknown round"}, 404)
         return self.json({"error": "Not found"}, 404)
 
@@ -838,7 +866,7 @@ class Handler(BaseHTTPRequestHandler):
                 raise ValueError("Choose a recipient and a website")
             return self.json(notify.set_map(DB_PATH, rid, site, body.get("enabled")))
         if len(parts) >= 4 and parts[2] == "recipient" and parts[3].isdigit():
-            rid = int(parts[3])
+            rid = whole_id(parts[3])
             if len(parts) == 5 and parts[4] == "delete":
                 return self.json(notify.delete(DB_PATH, rid))
             if len(parts) == 4:
@@ -958,8 +986,28 @@ class Handler(BaseHTTPRequestHandler):
             sys.stderr.write(f"[dashboard] POST {path} failed: {type(e).__name__}: {e}\n")
             return self.json({"error": "The server could not do that. Please try again."}, 500)
 
+    def healthz(self):
+        ok = True
+        try:
+            con = db()
+            if con is not None:
+                con.execute("SELECT 1 FROM sqlite_master LIMIT 1").fetchone()
+                con.close()
+        except sqlite3.Error:
+            ok = False
+        if SCHED is not None and SCHED.started and not SCHED.alive():
+            ok = False
+        return self.json({"ok": ok}, 200 if ok else 503)
+
+    def do_HEAD(self):      # uptime services and proxies ask with HEAD: the same answer without the body
+        if urlparse(self.path).path == "/api/events":
+            return self.json({"error": "Use GET"}, 405)
+        return self.do_GET()
+
     def do_GET(self):
         path = urlparse(self.path).path
+        if path == "/healthz":
+            return self.healthz()
         if path in ("/login", "/login.css", "/login.js", "/theme.js") or path.startswith("/fonts/"):
             if path == "/login" and self.session_ok():  # already signed in
                 self.send_response(302)
@@ -991,7 +1039,7 @@ class Handler(BaseHTTPRequestHandler):
                     return self.json({"runs": RUNNER.list(site, q.get("limit") or 15),
                                       "active": RUNNER.active()})
                 if len(parts) == 4 and parts[1:3] == ["manual", "run"] and parts[3].isdigit():
-                    run = RUNNER.get(int(parts[3]))
+                    run = RUNNER.get(whole_id(parts[3]))
                     return self.json(run) if run else self.json({"error": "Unknown run"}, 404)
                 if parts[1:2] == ["auto"] or parts[1:2] == ["notify"]:
                     return self.auto_get(parts)
@@ -1062,14 +1110,18 @@ def main():
     if DB_PATH.exists():
         monitor_db.connect(DB_PATH).close()   # adds any table an older database is missing
         site_list.refresh(DB_PATH)
+    # a test must never be stopped while its script is still within its own limits (see deadline.py)
+    longest, longest_mail = (deadline.longest_run(ENV.get("TIMEOUT") or 15, m) for m in (False, True))
+    add_site.TIMEOUT = max(add_site.TIMEOUT, longest)
     global RUNNER
     RUNNER = manual_tests.Runner(
         DB_PATH, HERE, HUB, max_parallel=int(ENV.get("MANUAL_PARALLEL") or 2),
-        timeout=int(ENV.get("MANUAL_TIMEOUT") or 120),
+        timeout=max(int(ENV.get("MANUAL_TIMEOUT") or 120), longest),
         retention_days=int(ENV.get("MANUAL_KEEP_DAYS") or 90))
     manual_tests.watch_new_checks(HUB, DB_PATH)
     global SCHED
-    SCHED = autotests.Scheduler(DB_PATH, HERE, HUB, env=ENV)
+    SCHED = autotests.Scheduler(DB_PATH, HERE, HUB, env=dict(
+        ENV, AUTO_TIMEOUT=max(int(ENV.get("AUTO_TIMEOUT") or 150), longest_mail)))
     if str(ENV.get("AUTO_ENABLED", "true")).strip().lower() not in ("0", "false", "no", "off"):
         SCHED.start()
     backup.start(DB_PATH, ENV.get("BACKUP_DIR") or HERE / "backups",
