@@ -161,6 +161,32 @@ Exit codes of a monitor script: 0 = online, 1 = offline, 2 = email failed.
 
 See `docs/MONITORING_DOCS.md` for the details.
 
+## Activity (history of actions)
+
+**Activity** lists what was done on the dashboard, newest first: tests run (with their result), websites added or
+removed (with the address), testing switched on or off, changes to Scheduled / Random test and to email recipients,
+CSV downloads, sign-ins, sign-outs and failed sign-ins. Each line has the time, the user, the IP address and what changed.
+Filter by kind, date or text, or download it as CSV. Tests started by the scheduler or cron are not user actions; they
+stay on their own pages.
+
+* Saved in the `activity_log` table of `monitor.db`; kept for `ACTIVITY_KEEP_DAYS` (365). Passwords are never saved.
+* Give each person their own login (Users, below): people who share one look the same here, except for the IP address.
+* Manual tests and added websites saved before this page existed are copied in once at the first start, without an IP.
+
+## Users (admin and normal users)
+
+The login in `.env` is the **admin**. The admin sees a **Users** button next to Sign out, to add people, set a new
+password or remove them.
+
+| | Admin | User |
+|---|---|---|
+| See every page, run tests, add or remove websites, switch a website's testing on or off | yes | yes |
+| Change Random test, Scheduled test, Email recipients | yes | view only |
+| Manage users | yes | no |
+
+* Passwords need 10 characters and are stored only as a scrypt hash, in the `dashboard_users` table of `monitor.db`.
+* Removing a user or setting a new password ends that user's open sessions at once. No email is sent to new users.
+
 ## Adding a website from the dashboard
 
 Open **Add website**, paste the address and press **Test and add website**. It gets the same two tests as the built-in ones and then appears under Site pages, in the overview, the data explorer, manual, scheduled and random tests and Email recipients (ticked for every recipient).
@@ -213,7 +239,7 @@ They cover: the scheduler (a slot runs exactly once, "missed", restart recovery,
 
 * `.env` holds the SMTP password and the dashboard login: it is git-ignored, keep it that way.
 * The dashboard has a glass sign-in page (`/login`, same ZEMBO theme, light/dark). Login sets a signed `HttpOnly` session cookie (12 h, or 30 days with "keep me signed in"); sessions reset when the dashboard restarts, and **Sign out ends the session on the server too**, so a copied cookie stops working at once. HTTP Basic (`curl -u user:pass`) still works for scripts. Serve it over HTTPS (nginx example included; the cookie gets `Secure` when nginx sends `X-Forwarded-Proto: https`).
-* The only write actions are running a test and changing the automatic-test and email-recipient settings. Tests accept only websites from `sites.py` (never a typed URL), and every change requires a custom `X-Zembo` header, which blocks cross-site requests.
+* Signed-in users can run tests, add or remove websites and switch testing on or off. Automatic-test settings, email recipients and users can be changed by the admin only; the server refuses it for anybody else (`ADMIN_ONLY` in `dashboard.py`). Tests accept only websites from `sites.py` (never a typed URL), and every change requires a custom `X-Zembo` header, which blocks cross-site requests.
 * Wrong passwords: 5 failures from one visitor within 5 minutes block that visitor for 5 minutes. The block never affects someone who is already signed in. From all visitors together, 50 wrong passwords within an hour pause new sign-ins for 5 minutes (signed-in people, and a sign-in from the server itself, are not affected). Behind nginx the visitor is identified by the `X-Forwarded-For` header (the example above sets it); the dashboard only trusts that header when the request comes from the same machine.
 * Every page is sent with `X-Frame-Options`, `Content-Security-Policy` (only this server's own scripts, styles and images; inline scripts are blocked entirely, so the theme code lives in `theme.js`), `Referrer-Policy: no-referrer` and `nosniff`; over HTTPS also `Strict-Transport-Security`. The Python version is not announced. A connection that sends nothing for 30 s is dropped, and at most 60 live-update streams are open at once.
 * At most `DASHBOARD_MAX_CONN` (default 200) connections are served at once; more get a quick `503 Service Unavailable` instead of exhausting the server's threads. Tests started by the dashboard do not inherit the dashboard login settings (they never need them).

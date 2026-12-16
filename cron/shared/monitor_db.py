@@ -108,6 +108,13 @@ AUTO_DDL = [
     "CREATE TABLE IF NOT EXISTS custom_sites (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, "
     "org TEXT NOT NULL, url TEXT NOT NULL, expect_text TEXT, login_url TEXT, login_expect TEXT, "
     "added_at TEXT, added_by TEXT, removed_at TEXT)",
+    # the Activity page: one row per thing done on the dashboard. run_ids: the manual_runs it started
+    "CREATE TABLE IF NOT EXISTS activity_log (id INTEGER PRIMARY KEY AUTOINCREMENT, at TEXT NOT NULL, "
+    "user TEXT, ip TEXT, action TEXT NOT NULL, site TEXT, detail TEXT, run_ids TEXT)",
+    "CREATE INDEX IF NOT EXISTS idx_activity_at ON activity_log(at)",
+    # normal users of the dashboard (the admin is the login in .env); stamp: changes to end their open sessions
+    "CREATE TABLE IF NOT EXISTS dashboard_users (id INTEGER PRIMARY KEY AUTOINCREMENT, "
+    "username TEXT NOT NULL UNIQUE COLLATE NOCASE, password_hash TEXT NOT NULL, stamp TEXT NOT NULL, created_at TEXT)",
 ]
 CUSTOM_PREFIX = "custom_"
 MAX_CUSTOM = 50

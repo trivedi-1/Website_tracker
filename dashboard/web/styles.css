@@ -1514,5 +1514,41 @@ html[data-theme] button.theme-toggle.corner#themeToggle .tt-opt{top:0;bottom:0;h
 main .site-hero>div:not(.hero-side),main .site-btn>span,main .panel-head>div,main .panel-head>div>div{min-width:0}
 main .site-hero h1,main .site-hero .meta,main .site-hero .meta *,main .plate em,main .site-btn b,main .panel-head h3,
 main .added-row a,main .add-done,main .run-list b,main .page-head h1{overflow-wrap:anywhere}
-/* the seventh link sits alone on its line on phones: keep it in the middle */
-@media (max-width:960px){.rail .nav[data-nav="add"]{margin-left:auto;margin-right:auto}}
+/* the last two links share a line on phones: keep them in the middle */
+@media (max-width:960px){.rail .nav[data-nav="add"]{margin-left:auto}.rail .nav[data-nav="activity"]{margin-right:auto}}
+
+/* ---------- Activity page ---------- */
+@media(min-width:961px){
+  .rail{grid-template-columns:auto auto auto auto auto auto auto auto 1fr auto}
+  .rail .brand{grid-area:1/1/2/10}
+  .rail>.nav[data-nav="activity"]{grid-area:2/8}
+  .rail .rail-foot{grid-area:1/10}
+}
+/* eight links: closer together on narrow desktop windows */
+@media (min-width:961px) and (max-width:1180px){html[data-theme] .rail{column-gap:11px}html[data-theme] .rail .nav{font-size:13.5px}}
+@media (min-width:961px) and (max-width:1040px){html[data-theme] .rail{column-gap:7px}html[data-theme] .rail .nav{font-size:12.5px}}
+.activity .tag{white-space:nowrap}
+@media (max-width:640px){.activity .toolbar{display:grid;grid-template-columns:1fr 1fr}.activity .toolbar .field{min-width:0}.activity .toolbar .field:first-child,.activity .toolbar .field:nth-child(4){grid-column:1/-1}
+  .activity .toolbar input,.activity .toolbar select{width:100%;min-width:0}}
+.activity table{min-width:860px}
+.activity td{vertical-align:middle}
+.activity td b{font-weight:600}
+.act-detail{min-width:220px;overflow-wrap:anywhere;color:var(--chalk-2)}
+[data-theme] .activity .act-day th{position:static;padding:10px 14px;font-weight:600;color:var(--chalk);background:var(--pitch-3)}
+
+/* ---------- users, and pages a normal user can only look at ---------- */
+.rail .rail-foot button[hidden]{display:none!important}
+html[data-theme] .rail .rail-foot button[aria-current="page"]{border-color:#237ABF;color:#237ABF}
+html[data-theme="dark"] .rail .rail-foot button[aria-current="page"]{color:#7cc0f5}
+.view-only{display:flex;align-items:center;gap:10px;margin:0 0 20px;padding:12px 16px;border-radius:10px;border:1px solid rgba(35,122,191,.35);background:rgba(35,122,191,.08);color:var(--chalk)}
+.view-only svg{flex:none;width:20px;height:20px;color:#237ABF}
+.switch:disabled,.matrix input:disabled,.auto-grid input:disabled{cursor:not-allowed}
+.switch:disabled{opacity:.6}
+.auto-grid input:disabled{opacity:1;color:var(--chalk);background:var(--pitch-3)}
+.users td{vertical-align:middle}
+.users td:last-child{width:1%;white-space:nowrap}
+.user-acts,.user-acts form{display:flex;gap:8px;align-items:center;justify-content:flex-end}
+.user-acts input{width:200px;height:40px;padding:0 12px;border:1px solid var(--line);border-radius:8px;background:var(--pitch);color:var(--chalk);font:inherit}
+/* the admin has one more button (Users) in the top bar */
+@media (min-width:961px){.rail .brand{grid-area:1/1/2/3}.rail .rail-foot{grid-area:1/3/2/11}}
+@media (max-width:960px){html.is-admin .rail .brand{flex-basis:calc(100% - 154px)}html[data-theme].is-admin .theme-toggle.corner{right:150px}}

@@ -126,6 +126,13 @@ def add(path, email, name=""):
     return overview(path)
 
 
+def email_of(path, rid):
+    """The address of one recipient ("" when there is none), for the Activity page."""
+    with _db(path) as con:
+        r = con.execute("SELECT email FROM notify_recipients WHERE id=?", (rid,)).fetchone()
+    return r["email"] if r else ""
+
+
 def _exists(con, rid):
     if not con.execute("SELECT 1 FROM notify_recipients WHERE id=?", (rid,)).fetchone():
         raise ValueError("Unknown recipient")

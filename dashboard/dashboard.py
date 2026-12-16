@@ -51,6 +51,8 @@ from http.cookies import SimpleCookie
 from urllib.parse import parse_qs, urlparse
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "cron" / "shared"))  # monitor_db.py
+import accounts
+import activity
 import add_site
 import autotests
 import backup
@@ -538,7 +540,8 @@ def make_session(user, remember):
     return f"{base64.urlsafe_b64encode(msg.encode('utf-8')).decode()}.{sig}", exp
 
 
-def check_session(token, user):
+def session_subject(token):
+    """Who a session cookie was made for, or None when it is forged, expired or signed out."""
     try:
         raw, sig = token.rsplit(".", 1)
         msg = base64.urlsafe_b64decode(raw.encode()).decode("utf-8")
@@ -546,9 +549,13 @@ def check_session(token, user):
         name, exp, _ = msg.rsplit("|", 2)
         with REVOKED_LOCK:
             signed_out = sig in REVOKED
-        return (hmac.compare_digest(sig, good) & hmac.compare_digest(name.encode("utf-8"), user.encode("utf-8"))) and int(exp) > time.time() and not signed_out
+        return name if hmac.compare_digest(sig, good) and int(exp) > time.time() and not signed_out else None
     except Exception:
-        return False
+        return None
+
+
+def check_session(token, user):
+    return session_subject(token) == user
 
 
 def revoke_session(token):
@@ -567,6 +574,11 @@ def revoke_session(token):
         if len(REVOKED) < REVOKED_MAX:
             REVOKED[sig] = exp
 
+
+# Pages a normal user may look at but not change: POST under these addresses is for the admin only (the first part
+# after /api/). "mail" is the hand-written mail page, which also sets recipients.
+ADMIN_ONLY = ("auto", "notify", "mail", "users")
+_NO_USER_HASH = hash_password(secrets.token_hex(16))    # checked for unknown names, so they take as long as real ones
 
 # ---------------------------------------------------------------- HTTP
 MAX_CONN = max(10, int(ENV.get("DASHBOARD_MAX_CONN") or 200))
@@ -608,9 +620,22 @@ class Handler(BaseHTTPRequestHandler):
     server_version = "SiteMonitorDashboard/1.0"
     sys_version = ""          # do not announce the Python version
     timeout = 30              # a connection that sends nothing for 30 s is dropped (slow-connection attacks)
-    user = password = password_hash = ""
+    user = password = password_hash = ""      # the admin's login, from .env
+    who, admin = "", False                    # the person behind this request, set by session_ok / sign_in_as
 
-    def password_ok(self, user, password):
+    def sign_in_as(self, name, password):
+        """Check a user name and password. Returns what the session is signed for, or None."""
+        if self.admin_password_ok(name, password):
+            self.who, self.admin = self.user, True
+            return self.user
+        row = accounts.find(DB_PATH, name)
+        salt, want = parse_hash(row["password_hash"] if row else _NO_USER_HASH)
+        if not hmac.compare_digest(_scrypt(password, salt), want) or not row:
+            return None
+        self.who, self.admin = row["username"], False
+        return accounts.subject(row)
+
+    def admin_password_ok(self, user, password):
         name_ok = hmac.compare_digest(user.encode("utf-8"), self.user.encode("utf-8"))
         if self.password_hash:     # takes precedence over a plain password
             salt, want = parse_hash(self.password_hash)
@@ -634,6 +659,10 @@ class Handler(BaseHTTPRequestHandler):
                 return last
         return ip
 
+    def did(self, action, site="", detail="", runs=()):
+        """Write one line of the Activity page."""
+        activity.record(DB_PATH, action, "" if action == "login_failed" else self.who, self.client_ip(), site, detail, runs)
+
     def end_headers(self):
         self._headers_sent = True
         super().end_headers()
@@ -641,7 +670,16 @@ class Handler(BaseHTTPRequestHandler):
     def session_ok(self):
         try:
             c = SimpleCookie(self.headers.get("Cookie", ""))
-            return COOKIE in c and check_session(c[COOKIE].value, self.user)
+            name = session_subject(c[COOKIE].value) if COOKIE in c else None
+            if name is None:
+                return False
+            if name == self.user:
+                self.who, self.admin = self.user, True
+                return True
+            row = accounts.from_subject(DB_PATH, name)      # removed, or a new password: no longer signed in
+            if row:
+                self.who, self.admin = row["username"], False
+            return row is not None
         except Exception:
             return False
 
@@ -653,9 +691,9 @@ class Handler(BaseHTTPRequestHandler):
             return False
         try:
             u, _, p = base64.b64decode(h[6:]).decode("utf-8").partition(":")
+            return self.sign_in_as(u, p) is not None
         except Exception:
             return False
-        return self.password_ok(u, p)
 
     def send(self, code, body, ctype="application/json; charset=utf-8", extra=None):
         # compress text responses (html/css/js/json/csv/svg): about 5x smaller over the network
@@ -746,6 +784,7 @@ class Handler(BaseHTTPRequestHandler):
             return True
         if self.headers.get("Authorization"):  # a wrong Basic password was sent
             LOCKOUT.fail(ip)
+            self.did("login_failed")
         # Not signed in: pages go to the login page; API calls get a plain 401 (no browser pop-up)
         path = urlparse(self.path).path
         if path.startswith("/api/") or self.command not in ("GET", "HEAD"):
@@ -778,13 +817,22 @@ class Handler(BaseHTTPRequestHandler):
             u, p = str(body.get("username", "")), str(body.get("password", ""))
         except (ValueError, json.JSONDecodeError):
             return self.json({"error": "Invalid request body"}, 400)
-        if self.password_ok(u, p):
+        try:
+            subject = self.sign_in_as(u, p)
+        except sqlite3.Error as e:
+            sys.stderr.write(f"[dashboard] sign-in database error: {e}\n")
+            return self.json({"error": "Database error"}, 500)
+        except UnicodeEncodeError:      # half of an emoji: cannot be anybody's password
+            subject = None
+        if subject is not None:
             LOCKOUT.ok(ip)
-            token, exp = make_session(self.user, bool(body.get("remember")))
+            token, exp = make_session(subject, bool(body.get("remember")))
+            self.did("login")
             age = f"; Max-Age={exp - int(time.time())}" if body.get("remember") else ""
             return self.send(200, b'{"ok":true}', extra={
                 "Set-Cookie": f"{COOKIE}={token}; Path=/; HttpOnly; SameSite=Strict{age}{self.secure_cookie()}"})
         LOCKOUT.fail(ip)
+        self.did("login_failed")
         time.sleep(0.4)  # slows scripted guessing a little
         return self.json({"error": "Incorrect username or password"}, 401)
 
@@ -794,6 +842,8 @@ class Handler(BaseHTTPRequestHandler):
         try:
             c = SimpleCookie(self.headers.get("Cookie", ""))
             if COOKIE in c:
+                if self.session_ok():
+                    self.did("logout")
                 revoke_session(c[COOKIE].value)
         except Exception:
             pass
@@ -839,10 +889,10 @@ class Handler(BaseHTTPRequestHandler):
     # ---- automatic tests (Random / Scheduled) and who gets their emails
     def auto_get(self, parts):
         if parts == ["api", "notify"]:
-            return self.json(dict(notify.overview(DB_PATH), smtp_ready=bool(ENV.get("SMTP_USER") and ENV.get("SMTP_PASSWORD")),
+            return self.json(dict(notify.overview(DB_PATH), can_edit=self.admin, smtp_ready=bool(ENV.get("SMTP_USER") and ENV.get("SMTP_PASSWORD")),
                                   default_mail_to=mail_drafts.split_addresses(ENV.get("MAIL_TO", ""))))
         if len(parts) == 3 and parts[2] in ("scheduled", "random"):
-            return self.json(SCHED.state(parts[2]))
+            return self.json(dict(SCHED.state(parts[2]), can_edit=self.admin))
         if len(parts) == 4 and parts[2] == "round" and parts[3].isdigit():
             d = SCHED.round_detail(whole_id(parts[3]))
             return self.json(d) if d else self.json({"error": "Unknown round"}, 404)
@@ -851,28 +901,62 @@ class Handler(BaseHTTPRequestHandler):
     def auto_post(self, parts, body):
         if parts[1] == "auto":
             if len(parts) == 4 and parts[3] == "settings" and parts[2] in ("scheduled", "random"):
-                if parts[2] == "scheduled":
-                    SCHED.save_scheduled(body)
+                kind, before = parts[2], SCHED.state(parts[2])
+                if kind == "scheduled":
+                    changed = activity.scheduled_changes(before, SCHED.save_scheduled(body))
                 else:
                     SCHED.save_random(body)
+                    changed = activity.random_changes(before, SCHED.state(kind))
+                if changed:
+                    self.did(kind, detail=changed)
                 return self.json(SCHED.state(parts[2]))
             return self.json({"error": "Not found"}, 404)
         # notify
         if parts == ["api", "notify", "recipient"]:
-            return self.json(notify.add(DB_PATH, body.get("email"), body.get("name")))
+            out = notify.add(DB_PATH, body.get("email"), body.get("name"))
+            new = out["recipients"][-1]
+            self.did("recipient_add", detail=new["email"] + (f" ({new['name']})" if new["name"] else ""))
+            return self.json(out)
         if parts == ["api", "notify", "map"]:
             rid, site = body.get("recipient"), body.get("site")
             if isinstance(rid, bool) or not isinstance(rid, int) or not isinstance(site, str):
                 raise ValueError("Choose a recipient and a website")
-            return self.json(notify.set_map(DB_PATH, rid, site, body.get("enabled")))
+            out = notify.set_map(DB_PATH, rid, site, body.get("enabled"))
+            self.did("recipient_sites", "All websites" if site == "*" else BY_TABLE[site]["name"],
+                     f"{notify.email_of(DB_PATH, rid)} {'now gets' if body.get('enabled') else 'no longer gets'} the emails")
+            return self.json(out)
         if len(parts) >= 4 and parts[2] == "recipient" and parts[3].isdigit():
             rid = whole_id(parts[3])
             if len(parts) == 5 and parts[4] == "delete":
-                return self.json(notify.delete(DB_PATH, rid))
+                email = notify.email_of(DB_PATH, rid)
+                out = notify.delete(DB_PATH, rid)
+                self.did("recipient_remove", detail=email)
+                return self.json(out)
             if len(parts) == 4:
-                return self.json(notify.update(DB_PATH, rid, body.get("enabled") if "enabled" in body else None,
-                                               body.get("name") if "name" in body else None))
+                out = notify.update(DB_PATH, rid, body.get("enabled") if "enabled" in body else None,
+                                    body.get("name") if "name" in body else None)
+                what = []
+                if body.get("enabled") is not None:
+                    what.append(f"emails turned {'on' if body['enabled'] else 'off'}")
+                if body.get("name") is not None:
+                    what.append(f"name set to \"{body['name'].strip()}\"")
+                if what:
+                    self.did("recipient_change", detail=f"{notify.email_of(DB_PATH, rid)}: {', '.join(what)}")
+                return self.json(out)
         return self.json({"error": "Not found"}, 404)
+
+    def users_post(self, rest, body):
+        """POST /api/users (add), /api/users/<id>/password, /api/users/<id>/remove. Admin only (see ADMIN_ONLY)."""
+        if not rest:
+            name, action = accounts.add(DB_PATH, body.get("username"), body.get("password"), self.user, hash_password), "user_add"
+        elif len(rest) == 2 and rest[0].isdigit() and rest[1] == "password":
+            name, action = accounts.set_password(DB_PATH, whole_id(rest[0]), body.get("password"), hash_password), "user_password"
+        elif len(rest) == 2 and rest[0].isdigit() and rest[1] == "remove":
+            name, action = accounts.remove(DB_PATH, whole_id(rest[0])), "user_remove"
+        else:
+            return self.json({"error": "Not found"}, 404)
+        self.did(action, detail=name)
+        return self.json({"username": name, "users": accounts.listing(DB_PATH)})
 
     def mail_post(self, action, body):
         """POST /api/mail/{preview,send,recipients}: the per-site Mail draft page."""
@@ -881,8 +965,9 @@ class Handler(BaseHTTPRequestHandler):
             return self.json({"error": "Unknown website"}, 400)
         site = BY_TABLE[table]
         if action == "recipients":
-            return self.json({"recipients": mail_drafts.save_recipients(
-                DB_PATH, table, body.get("recipients") or [])})
+            saved = mail_drafts.save_recipients(DB_PATH, table, body.get("recipients") or [])
+            self.did("mail_recipients", site["name"], ", ".join(saved) or "none")
+            return self.json({"recipients": saved})
         if action not in ("preview", "send"):
             return self.json({"error": "Not found"}, 404)
         row = mail_row(table)
@@ -896,14 +981,17 @@ class Handler(BaseHTTPRequestHandler):
         try:
             mail_drafts.send(ENV, site, row, d, recipients)
         except ValueError as e:
-            mail_drafts.log_send(DB_PATH, table, recipients, d["subject"], "failed", str(e), self.user)
+            mail_drafts.log_send(DB_PATH, table, recipients, d["subject"], "failed", str(e), self.who)
+            self.did("mail_failed", site["name"], "to " + ", ".join(recipients))
             raise
         except Exception as e:  # SMTP / network errors: logged, shown to the user
             msg = f"{type(e).__name__}: {e}"[:300]
-            mail_drafts.log_send(DB_PATH, table, recipients, d["subject"], "failed", msg, self.user)
+            mail_drafts.log_send(DB_PATH, table, recipients, d["subject"], "failed", msg, self.who)
+            self.did("mail_failed", site["name"], "to " + ", ".join(recipients))
             sys.stderr.write(f"[dashboard] mail send failed: {msg}\n")
             return self.json({"error": "Mail could not be sent. See the server log."}, 502)
-        mail_drafts.log_send(DB_PATH, table, recipients, d["subject"], "sent", None, self.user)
+        mail_drafts.log_send(DB_PATH, table, recipients, d["subject"], "sent", None, self.who)
+        self.did("mail_send", site["name"], "to " + ", ".join(recipients))
         return self.json({"ok": True, "recipients": recipients})
 
     def do_POST(self):
@@ -919,6 +1007,8 @@ class Handler(BaseHTTPRequestHandler):
         if self.headers.get("X-Zembo") != "1":
             return self.json({"error": "Missing X-Zembo header"}, 403)
         parts = [p for p in urlparse(self.path).path.split("/") if p]
+        if not self.admin and parts[1:2] and parts[1] in ADMIN_ONLY:
+            return self.json({"error": "Only the admin can change this."}, 403)
         try:
             n = max(0, int(self.headers.get("Content-Length") or 0))
             body = json.loads(self.rfile.read(min(n, 32768 if parts[:2] == ["api", "mail"] else 4096)) or b"{}")
@@ -929,26 +1019,39 @@ class Handler(BaseHTTPRequestHandler):
         try:
             if parts == ["api", "manual", "run"]:
                 if body.get("all"):
-                    res = RUNNER.start_all(self.user)
+                    res = RUNNER.start_all(self.who)
                 elif body.get("site") in BY_TABLE:
-                    res = [RUNNER.start(body["site"], self.user)]
+                    res = [RUNNER.start(body["site"], self.who)]
                 else:
                     return self.json({"error": "Unknown website"}, 400)
+                fresh = [r for r, started in res if started]      # a test already running is not a new action
+                if fresh:
+                    self.did("test_all" if body.get("all") else "test", "" if body.get("all") else fresh[0]["site_name"],
+                             f"{len(fresh)} websites" if body.get("all") else "", [r["id"] for r in fresh])
                 return self.json({"runs": [r for r, _ in res], "started": sum(1 for _, s in res if s)}, 202)
             if parts == ["api", "sites", "testing"]:
                 site, on = body.get("site"), body.get("on")
                 if site not in BY_TABLE or not isinstance(on, bool):
                     return self.json({"error": "Choose a website and on or off"}, 400)
-                monitor_db.set_testing(site, on, self.user, DB_PATH)
+                changed = on == (site in monitor_db.paused_sites(DB_PATH))
+                monitor_db.set_testing(site, on, self.who, DB_PATH)
+                if changed:
+                    self.did("testing_on" if on else "testing_off", BY_TABLE[site]["name"])
                 HUB.publish({"type": "checks"})   # other open pages refresh themselves
                 return self.json({"site": site, "testing": on})
             if parts == ["api", "sites", "add"]:
-                res = add_site.add(DB_PATH, body, self.user)
+                res = add_site.add(DB_PATH, body, self.who)
                 if res["added"]:
+                    self.did("site_add", res["name"], BY_TABLE[res["table"]]["url"])
                     HUB.publish({"type": "checks"})
+                else:
+                    self.did("site_add_failed", detail=f"{res['record']['url']} did not reply, so it was not added")
                 return self.json(res)
             if parts == ["api", "sites", "remove"]:
+                gone = BY_TABLE.get(body["site"]) if isinstance(body.get("site"), str) else None
                 add_site.remove(DB_PATH, body.get("site"))
+                if gone:
+                    self.did("site_remove", gone["name"], gone["url"])
                 HUB.publish({"type": "checks"})
                 return self.json({"removed": body.get("site")})
             if parts == ["api", "diagnose"]:
@@ -967,11 +1070,14 @@ class Handler(BaseHTTPRequestHandler):
                         found = []
                     if any(not netguard.address_ok(f[4][0], allow) for f in found):
                         return self.json({"error": netguard.MESSAGE + "."}, 400)
+                self.did("diagnose", site["name"])
                 return self.json(diagnose.run(site))
             if parts[:2] == ["api", "mail"] and len(parts) == 3:
                 if not MAIL_DRAFT:
                     return self.json({"error": "Mail draft is turned off"}, 404)
                 return self.mail_post(parts[2], body)
+            if parts[:2] == ["api", "users"]:
+                return self.users_post(parts[2:], body)
             if parts[:2] == ["api", "auto"] or parts[:2] == ["api", "notify"]:
                 return self.auto_post(parts, body)
             return self.json({"error": "Not found"}, 404)
@@ -1029,7 +1135,20 @@ class Handler(BaseHTTPRequestHandler):
                 return self.static(LOGOS, parts[1])
             if parts[0] == "api":
                 if parts[1:] == ["overview"]:
-                    return self.json(api_overview())
+                    return self.json(dict(api_overview(), me={"name": self.who, "admin": self.admin}))
+                if parts[1:] == ["users"]:
+                    if not self.admin:
+                        return self.json({"error": "Only the admin can open this page."}, 403)
+                    return self.json({"admin": self.user, "users": accounts.listing(DB_PATH)})
+                if parts[1:] == ["activity"]:
+                    size = min(max(whole(q, "size", 50), 5), 200)
+                    return self.json(activity.listing(DB_PATH, q, whole(q, "page", 1), size))
+                if parts[1:] == ["activity.csv"]:
+                    body = activity.as_csv(DB_PATH, q, csv_safe)
+                    if self.command == "GET":
+                        self.did("download_activity")
+                    return self.send(200, body, "text/csv; charset=utf-8", {
+                        "Content-Disposition": f'attachment; filename="activity_{datetime.now():%Y%m%d_%H%M}.csv"'})
                 if parts[1:] == ["events"]:
                     return self.events()
                 if parts[1:] == ["manual", "runs"]:
@@ -1055,6 +1174,8 @@ class Handler(BaseHTTPRequestHandler):
                     if parts[2].endswith(".csv") and parts[2][:-4] in BY_TABLE:
                         t = parts[2][:-4]
                         name = f"{t}_{datetime.now():%Y%m%d_%H%M}.csv"
+                        if self.command == "GET":
+                            self.did("download", BY_TABLE[t]["name"])
                         return self.send(200, rows_csv(t, q), "text/csv; charset=utf-8",
                                          {"Content-Disposition": f'attachment; filename="{name}"'})
                     data = api_rows(parts[2], q)
@@ -1118,6 +1239,7 @@ def main():
         DB_PATH, HERE, HUB, max_parallel=int(ENV.get("MANUAL_PARALLEL") or 2),
         timeout=max(int(ENV.get("MANUAL_TIMEOUT") or 120), longest),
         retention_days=int(ENV.get("MANUAL_KEEP_DAYS") or 90))
+    activity.setup(DB_PATH, {s["table"]: s["name"] for s in SITES}, int(ENV.get("ACTIVITY_KEEP_DAYS") or 365))
     manual_tests.watch_new_checks(HUB, DB_PATH)
     global SCHED
     SCHED = autotests.Scheduler(DB_PATH, HERE, HUB, env=dict(

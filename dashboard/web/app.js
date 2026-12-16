@@ -106,8 +106,8 @@ function route() {
   const [, page, arg] = location.hash.replace(/^#/, "").split("/");
   document.querySelectorAll("[data-nav]").forEach(a => a.removeAttribute("aria-current"));
   const which = page === "site" || page === "mail" ? "site" : page === "data" ? "data"
-    : page === "random" ? "random" : page === "scheduled" ? "scheduled" : page === "admin" ? "admin" : page === "add" ? "add" : "overview";
-  S.autoRefresh = null;
+    : page === "random" ? "random" : page === "scheduled" ? "scheduled" : page === "admin" ? "admin" : page === "add" ? "add" : page === "activity" ? "activity" : page === "users" ? "users" : "overview";
+  S.autoRefresh = S.usersLoad = null;
   document.querySelector(`[data-nav="${which}"]`).setAttribute("aria-current", "page");
   if (which === "site" && S.lastPage !== "site") openSubnav(true);
   S.lastPage = which;
@@ -117,6 +117,8 @@ function route() {
   if (which === "random" || which === "scheduled") return showAuto(which);
   if (which === "admin") return showAdminEmail();
   if (which === "add") return showAdd();
+  if (which === "activity") return showActivity();
+  if (which === "users") return showUsers();
   if (which === "site") return showSite(arg);
   if (which === "data") return showData(arg);
   return showOverview();
@@ -133,6 +135,7 @@ window.addEventListener("hashchange", () => {
 document.getElementById("refresh").addEventListener("click", () => {
   if (location.hash.startsWith("#/mail/") && S.mailHist) S.mailHist();  /* keep an unsent draft */
   else if (S.autoRefresh && AUTO_PAGES.includes(location.hash.split("/")[1])) S.autoRefresh();  /* keep unsaved settings */
+  else if (location.hash === "#/users" && S.usersLoad) S.usersLoad();  /* keep what is typed */
   else if (location.hash === "#/add") loadOverview().then(paintAdded, () => setLive(false, "Press Refresh to retry"));  /* keep what is typed */
   else route();
 });
@@ -153,6 +156,10 @@ function openSubnav(on) { const b = document.getElementById("navSub"); b.classLi
 async function loadOverview() {
   S.overview = await api("/api/overview");
   renderRailSites();
+  const me = S.overview.me, out = document.getElementById("signout");
+  document.getElementById("usersBtn").hidden = !me.admin;
+  document.documentElement.classList.toggle("is-admin", me.admin);
+  out.title = `Signed in as ${me.name}`; out.setAttribute("aria-label", `Sign out (signed in as ${me.name})`);
   setLive(true, `Updated ${hhmm(S.overview.generated_at)} · every 60 s`);
   return S.overview;
 }
@@ -525,6 +532,142 @@ function drawChart(el, series, slowMs) {
     tip.style.left = `${cx / W * r.width}px`; tip.style.top = `${cy / H * r.height}px`; tip.style.opacity = 1;
   });
   svg.addEventListener("pointerleave", () => { tip.style.opacity = 0; cross.style.display = "none"; cdot.style.display = "none"; });
+}
+
+/* ---------- activity: who did what on this dashboard ---------- */
+const ACT_GROUPS = [["", "Everything"], ["tests", "Tests"], ["websites", "Websites"], ["settings", "Schedules"], ["emails", "Emails"], ["users", "Users"], ["signin", "Sign-in"], ["downloads", "Downloads"]];
+const ACT_TAG = { tests: "info", websites: "ok", settings: "warn", emails: "dim", users: "warn", signin: "dim", downloads: "dim" };
+const ACT = { group: "", q: "", from: "", to: "", page: 1 };
+function actResult(r) {
+  if (!r) return "";
+  if (r.running) return `<span class="tag info">Running</span>`;
+  if (r.total === 1) return r.passed ? `<span class="tag ok">Passed</span>` : r.failed ? `<span class="tag bad">Failed</span>` : `<span class="tag warn">Could not finish</span>`;
+  return `<span class="tag ${r.passed === r.total ? "ok" : "bad"}">${r.passed} of ${r.total} passed</span>`;
+}
+function actDay(t) {
+  const d = parseT(t), key = x => x.toDateString(), now = new Date(), y = new Date(now); y.setDate(y.getDate() - 1);
+  const text = d.toLocaleDateString("en-IN", { weekday: "long", day: "numeric", month: "long", year: "numeric" });
+  return key(d) === key(now) ? `Today, ${text}` : key(d) === key(y) ? `Yesterday, ${text}` : text;
+}
+async function showActivity() {
+  const token = S.pageToken;
+  ACT.page = 1;
+  main.innerHTML = `
+    <header class="page-head"><div><h1>Activity</h1><p class="lede">Everything done on this dashboard: tests run, websites added or removed, settings changed and sign-ins.</p></div></header>
+    <section class="panel activity">
+      <div class="panel-head"><div><h3>History</h3><p id="actCount">Loading…</p></div><a class="btn gold" id="actCsv" href="/api/activity.csv">${icon("down")}Download CSV</a></div>
+      <form class="toolbar" id="actForm">
+        <label class="field">Show<select name="group">${ACT_GROUPS.map(([v, l]) => `<option value="${v}" ${ACT.group === v ? "selected" : ""}>${l}</option>`).join("")}</select></label>
+        <label class="field">From<input type="date" name="from" value="${esc(ACT.from)}"></label>
+        <label class="field">To<input type="date" name="to" value="${esc(ACT.to)}"></label>
+        <label class="u-flex-1-min-width-180px field">Search<input type="search" name="q" maxlength="100" value="${esc(ACT.q)}" placeholder="Website, address, email or IP"></label>
+        <button class="btn" type="button" id="clear">Clear filters</button>
+      </form>
+      <div id="actRows"><div class="u-height-420px skel"></div></div>
+    </section>`;
+  const form = document.getElementById("actForm"), box = document.getElementById("actRows");
+  let asked = 0, deb, soon;
+  async function load() {
+    clearTimeout(soon);
+    const mine = ++asked, qs = new URLSearchParams({ group: ACT.group, q: ACT.q, from: ACT.from, to: ACT.to });
+    document.getElementById("actCsv").href = `/api/activity.csv?${qs}`;
+    let d;
+    try { d = await api(`/api/activity?${qs}&page=${ACT.page}&size=50`); setLive(true, "Activity loaded"); }
+    catch (e) { if (token === S.pageToken && mine === asked) { setLive(false, "Retrying in 60 s"); box.innerHTML = errorBox(e); } return; }
+    if (token !== S.pageToken || mine !== asked) return;
+    ACT.page = d.page;
+    document.getElementById("actCount").textContent = `${d.total.toLocaleString("en-IN")} ${d.total === 1 ? "action" : "actions"}${ACT.group || ACT.q || ACT.from || ACT.to ? " match" + (d.total === 1 ? "es" : "") : ""}, newest first${tzNote()}`;
+    const fk = focusKey(box);
+    let day = "";
+    box.innerHTML = d.rows.length ? `<div class="table-wrap"><table>
+      <thead><tr><th>Time</th><th>Action</th><th>Website</th><th>Details</th><th>Result</th><th>By</th></tr></thead>
+      <tbody>${d.rows.map(r => {
+        const dd = actDay(r.at), head = dd !== day ? `<tr class="act-day"><th colspan="6" scope="colgroup">${esc(dd)}</th></tr>` : ""; day = dd;
+        return `${head}<tr><td class="when">${hhmm(r.at)}</td><td class="when"><span class="tag ${/_failed$/.test(r.action) ? "bad" : /^(site_remove|testing_off)$/.test(r.action) ? "warn" : ACT_TAG[r.group] || "dim"}">${esc(r.label)}</span></td>
+          <td>${r.site ? `<b>${esc(r.site)}</b>` : "—"}</td><td class="act-detail">${esc(r.detail || "—")}</td><td class="when">${actResult(r.result) || "—"}</td>
+          <td class="when">${esc(r.user || "Unknown")}${r.ip ? `<small class="src">from ${esc(r.ip)}</small>` : ""}</td></tr>`;
+      }).join("")}</tbody></table></div>
+      <div class="pager"><span>Page ${d.page} of ${d.pages}</span><div>
+        <button class="btn" type="button" data-page="${d.page - 1}" ${d.page <= 1 ? "disabled" : ""}>${icon("left")}Newer</button>
+        <button class="btn" type="button" data-page="${d.page + 1}" ${d.page >= d.pages ? "disabled" : ""}>Older${icon("right")}</button></div></div>`
+      : ACT.group || ACT.q || ACT.from || ACT.to ? `<div class="empty"><b>Nothing matches</b><span>Try clearing the filters.</span></div>`
+      : `<div class="empty"><b>Nothing recorded yet</b><span>Run a test or change a setting and it appears here.</span></div>`;
+    restoreFocus(box, fk);
+    if (d.rows.some(r => r.result && r.result.running)) soon = setTimeout(() => { if (token === S.pageToken && !document.hidden) load(); }, 3000);
+  }
+  S.actLoad = load;
+  const apply = () => { clearTimeout(deb); Object.assign(ACT, { group: form.group.value, from: form.from.value, to: form.to.value, q: form.q.value, page: 1 }); load(); };
+  form.addEventListener("change", e => { if (e.target.name !== "q") apply(); });
+  form.addEventListener("submit", e => { e.preventDefault(); apply(); });
+  form.q.addEventListener("input", () => { clearTimeout(deb); deb = setTimeout(() => { if (token === S.pageToken) apply(); }, 400); });
+  document.getElementById("clear").onclick = () => { for (const n of ["group", "from", "to", "q"]) form.elements[n].value = ""; apply(); };
+  box.addEventListener("click", e => { const b = e.target.closest("[data-page]"); if (b) { ACT.page = +b.dataset.page; load(); } });
+  S.timer = setInterval(() => { if (!skipWhenHidden()) load(); }, REFRESH_MS);
+  await load();
+}
+
+/* ---------- users (admin only) ---------- */
+async function showUsers() {
+  const token = S.pageToken;
+  main.innerHTML = `<header class="page-head"><div><h1>Users</h1><p class="lede">Give each person their own login, so the Activity page shows who did what.</p></div></header>
+    <div id="uBody"><div class="u-height-300px skel"></div></div>`;
+  let d;
+  try {
+    if (!S.overview) await loadOverview();
+    if (token !== S.pageToken) return;
+    if (!S.overview.me.admin) {
+      document.getElementById("uBody").innerHTML = `<div class="empty"><b>Only the admin can open this page</b><span>Ask the admin if you need another login or a new password.</span></div>`;
+      return;
+    }
+    d = await api("/api/users");
+  }
+  catch (e) { if (token === S.pageToken) document.getElementById("uBody").innerHTML = errorBox(e); return; }
+  if (token !== S.pageToken) return;
+  setLive(true, "Users");
+  document.getElementById("uBody").innerHTML = `
+    <section class="panel" aria-label="Add a user">
+      <div class="panel-head"><div><h3>Add a user</h3><p>Users can run tests, add websites and see every page. They can see Random test, Scheduled test and Email recipients, but only you can change them.</p></div></div>
+      <form class="add-form" id="uForm" novalidate>
+        <div class="field"><label for="uName">Username</label><input id="uName" maxlength="60" autocomplete="off" autocapitalize="none" spellcheck="false" placeholder="e.g. rahul"></div>
+        <div class="field"><label for="uPass">Password</label><input id="uPass" type="password" maxlength="200" autocomplete="new-password" placeholder="At least 10 characters"></div>
+        <button type="submit" class="btn gold">${icon("plus")}Add user</button>
+      </form>
+      <div class="mail-msg" id="uMsg" role="status" aria-live="polite"></div>
+    </section>
+    <section class="u-margin-top-20px panel" aria-label="Users"><div class="panel-head"><div><h3>Everyone with a login</h3><p>Removing a user or setting a new password signs them out at once.</p></div></div><div id="uList"></div></section>`;
+  const $ = id => document.getElementById(id), msg = msgBox("uMsg"), list = $("uList"), form = $("uForm");
+  let editing = null;
+  const paint = () => {
+    list.innerHTML = `<div class="table-wrap"><table class="users"><thead><tr><th>Username</th><th>Role</th><th>Added</th><th><span class="sr-only">Actions</span></th></tr></thead><tbody>
+      <tr><td><b>${esc(d.admin)}</b></td><td><span class="tag info">Admin</span></td><td>—</td><td class="dim">Set in the server's .env file</td></tr>
+      ${d.users.map(u => `<tr><td><b>${esc(u.username)}</b></td><td><span class="tag dim">User</span></td><td>${esc(dayTime(u.created_at))}</td>
+        <td><div class="user-acts">${editing === u.id
+          ? `<form data-pass="${u.id}"><input type="password" maxlength="200" autocomplete="new-password" placeholder="New password (10+)" aria-label="New password for ${esc(u.username)}"><button class="btn gold" type="submit">Save</button><button class="btn" type="button" data-cancel>Cancel</button></form>`
+          : `<button class="btn" type="button" data-edit="${u.id}" aria-label="Set a new password for ${esc(u.username)}">New password</button><button class="btn" type="button" data-gone="${u.id}" aria-label="Remove ${esc(u.username)}">Remove</button>`}</div></td></tr>`).join("")}
+      </tbody></table></div>${d.users.length ? "" : `<p class="u-margin-top-12px dim">No other users yet.</p>`}`;
+  };
+  const send = async (url, body, text) => {
+    try { const r = await postJSON(url, body); d.users = r.users; editing = null; if (list.isConnected) { paint(); msg(text(r.username)); } return true; }
+    catch (e) { msg(e.message, true); return false; }
+  };
+  form.addEventListener("submit", async e => {
+    e.preventDefault();
+    const go = form.querySelector("[type=submit]"); go.disabled = true;
+    if (await send("/api/users", { username: $("uName").value, password: $("uPass").value }, n => `Added ${n}. Give them the username and password yourself; no email is sent.`)) form.reset();
+    go.disabled = false;
+  });
+  list.addEventListener("submit", e => { e.preventDefault(); const f = e.target; send(`/api/users/${f.dataset.pass}/password`, { password: f.querySelector("input").value }, n => `New password saved for ${n}.`); });
+  list.addEventListener("click", e => {
+    const b = e.target.closest("button"); if (!b) return;
+    if (b.dataset.edit) { editing = +b.dataset.edit; paint(); list.querySelector("form input").focus(); }
+    else if ("cancel" in b.dataset) { editing = null; paint(); }
+    else if (b.dataset.gone) {
+      if (!b.dataset.armed) { b.dataset.armed = "1"; b.textContent = "Click again to remove"; setTimeout(() => { delete b.dataset.armed; b.textContent = "Remove"; }, 5000); return; }
+      send(`/api/users/${b.dataset.gone}/remove`, {}, n => `Removed ${n}.`);
+    }
+  });
+  S.usersLoad = async () => { try { d = await api("/api/users"); if (token === S.pageToken && !editing) paint(); } catch (e) { msg(e.message, true); } };
+  paint();
 }
 
 /* ---------- add a website ---------- */
@@ -954,7 +1097,9 @@ function scheduleRefresh() {
         S.siteIndex = i; renderSite(sites()[i], true);
       }
       else if (page === "mail") { await loadOverview(); S.mailHist?.(); }  /* never redraw over a draft being edited */
+      else if (page === "users") await loadOverview();  /* never redraw over a form being filled in */
       else if (page === "add") { await loadOverview(); paintAdded(); }  /* keep what is being typed */
+      else if (page === "activity") { await loadOverview(); if (token === S.pageToken) S.actLoad?.(); }  /* only the table: filters stay */
       else if (AUTO_PAGES.includes(page)) { autoSoon(); await loadOverview(); }  /* the menu lists the websites too */
       else if (page === "data") {  /* redraw only if a website was added or removed: filters keep the focus */
         const before = sites().map(x => x.table).join();
@@ -994,6 +1139,7 @@ setInterval(() => { if (!S.liveOk && [...S.runs.values()].some(isActive)) syncRu
 connectLive();
 syncRuns();
 
+document.getElementById("usersBtn").addEventListener("click", () => { location.hash = "#/users"; });
 document.getElementById("signout")?.addEventListener("click", async () => {
   try { await fetch("/logout", { method: "POST", headers: { "X-Zembo": "1" } }); } catch (_) {}
   location.replace("/login");
@@ -1205,6 +1351,14 @@ function bindSwitch(id, onChange) {
   const b = document.getElementById(id); if (!b) return;
   b.addEventListener("click", () => { b.setAttribute("aria-checked", b.getAttribute("aria-checked") !== "true"); onChange?.(b.getAttribute("aria-checked") === "true"); });
 }
+/* Random test, Scheduled test and Email recipients: normal users see the settings, only the admin changes them.
+   The server refuses the change as well; this only keeps the page honest. */
+const VIEW_ONLY = `<p class="view-only" role="note">${icon("eye")}<span><b>View only.</b> Only the admin can change these settings.</span></p>`;
+function lockForm(box) {
+  box.querySelectorAll("input,button").forEach(el => { el.disabled = true; });
+  box.querySelectorAll(".btn-row,.mail-msg,.auto-sum").forEach(el => el.remove());
+  const p = box.querySelector(".panel-head p"); if (p) p.textContent = p.textContent.replace(/ ?Press Save to apply\./, "");
+}
 const switchOn = id => document.getElementById(id)?.getAttribute("aria-checked") === "true";
 
 function runsHTML(runs) {
@@ -1268,12 +1422,17 @@ async function showAuto(kind) {
   if (token !== S.pageToken || location.hash.split("/")[1] !== kind) return;  /* the user already moved on */
   setLive(true, random ? "Random test" : "Scheduled test");
   const $ = id => document.getElementById(id), msg = msgBox("aMsg");
-  $("autoForm").innerHTML = random ? randomFormHTML(d) : scheduledFormHTML(d);
-  (random ? bindRandomForm : bindScheduledForm)(d, msg, nd => { d = nd; paintLive(d); });
+  const canEdit = d.can_edit;
+  const formHTML = x => random ? randomFormHTML(x) : scheduledFormHTML(x);
+  if (canEdit) {
+    $("autoForm").innerHTML = formHTML(d);
+    (random ? bindRandomForm : bindScheduledForm)(d, msg, nd => { d = nd; paintLive(d); });
+  } else main.querySelector(".auto-grid").insertAdjacentHTML("beforebegin", VIEW_ONLY);
 
   function paintLive(x) {
     if (!$("autoStatus")) return;
     x._at = Date.now();
+    if (!canEdit) { $("autoForm").innerHTML = formHTML(x); lockForm($("autoForm")); }  /* always shows what is saved */
     $("autoStatus").innerHTML = random ? randomStatusHTML(x) : scheduledStatusHTML(x);
     $("autoLast").innerHTML = lastHTML(x);
     if (x.running && !seen.has(x.running)) { seen.add(x.running); open.add(x.running); }
@@ -1402,7 +1561,7 @@ async function showAdminEmail() {
   const paint = () => {
     const $ = id => document.getElementById(id);
     const orgs = [...new Set(d.sites.map(s => s.org))];
-    const rs = d.recipients;
+    const rs = d.recipients, edit = d.can_edit, off = edit ? "" : "disabled";
     /* every change redraws the page: keep the keyboard focus and how far the wide tables were scrolled sideways */
     const fk = focusKey(main), sx = {};
     main.querySelectorAll(".table-wrap").forEach(w => { sx[w.querySelector("table")?.className] = w.scrollLeft; });
@@ -1410,7 +1569,7 @@ async function showAdminEmail() {
       <header class="page-head"><div><h1>Email recipients</h1>
         <p class="lede">Choose who receives the email after every Scheduled and Random test, website by website. Mail is sent with the SMTP account in the server's .env file.</p></div></header>
       ${d.smtp_ready ? "" : `<div class="notice"><b>Mail is not set up on this server.</b> SMTP_USER and SMTP_PASSWORD are missing in .env, so tests will run but emails will fail.</div>`}
-      <section class="panel" aria-label="Add a recipient">
+      ${edit ? `<section class="panel" aria-label="Add a recipient">
         <div class="panel-head"><div><h3>Add a recipient</h3><p>A new recipient receives the emails of every website until you untick some below.</p></div></div>
         <form class="add-form" id="nForm" novalidate>
           <div class="field"><label for="nEmail">Email address</label><input id="nEmail" type="email" inputmode="email" autocomplete="off" placeholder="name@company.com" required></div>
@@ -1418,30 +1577,31 @@ async function showAdminEmail() {
           <button type="submit" class="btn gold" id="nAdd">${icon("mail")}Add recipient</button>
         </form>
         <div class="mail-msg" id="nMsg" role="status" aria-live="polite"></div>
-      </section>
-      <section class="u-margin-top-20px panel" aria-label="Recipients">
-        <div class="panel-head"><div><h3>Recipients</h3><p>${rs.length ? `${sentence(rs.length, "address", "addresses")}. Turn one off to stop all its emails without deleting it.` : "Nobody yet."}</p></div></div>
-        ${rs.length ? `<div class="table-wrap"><table class="recips"><thead><tr><th>Email</th><th>Name</th><th>Receives</th><th>On</th><th><span class="sr-only">Remove</span></th></tr></thead><tbody>${rs.map(r => {
+      </section>` : VIEW_ONLY}
+      <section class="${edit ? "u-margin-top-20px " : ""}panel" aria-label="Recipients">
+        <div class="panel-head"><div><h3>Recipients</h3><p>${rs.length ? `${sentence(rs.length, "address", "addresses")}.${edit ? " Turn one off to stop all its emails without deleting it." : ""}` : "Nobody yet."}</p></div></div>
+        ${rs.length ? `<div class="table-wrap"><table class="recips"><thead><tr><th>Email</th><th>Name</th><th>Receives</th><th>On</th>${edit ? `<th><span class="sr-only">Remove</span></th>` : ""}</tr></thead><tbody>${rs.map(r => {
           const n = Object.values(r.sites).filter(Boolean).length;
           return `<tr class="${r.enabled ? "" : "off"}"><td><b>${esc(r.email)}</b></td><td>${esc(r.name) || '<span class="dim">—</span>'}</td>
             <td>${n === d.sites.length ? "All websites" : n ? sentence(n, "website", "websites") : "No website"}</td>
             <td>${switchHTML("rc-" + r.id, r.enabled, "Send emails to " + r.email)}</td>
-            <td><button type="button" class="btn" data-del="${r.id}">${armed === r.id ? "Click again to remove" : "Remove"}</button></td></tr>`; }).join("")}</tbody></table></div>`
-          : `<div class="empty" role="status">${icon("mail")}<b>No recipients yet</b><span>Add an address above. Until you do, tests still run but no email is sent.${d.default_mail_to.length ? ` (The .env file lists ${esc(d.default_mail_to.join(", "))}; it is imported the first time the dashboard starts.)` : ""}</span></div>`}
+            ${edit ? `<td><button type="button" class="btn" data-del="${r.id}">${armed === r.id ? "Click again to remove" : "Remove"}</button></td>` : ""}</tr>`; }).join("")}</tbody></table></div>`
+          : `<div class="empty" role="status">${icon("mail")}<b>No recipients yet</b><span>${edit ? "Add an address above. Until you do, tests" : "Tests"} still run but no email is sent.${d.default_mail_to.length ? ` (The .env file lists ${esc(d.default_mail_to.join(", "))}; it is imported the first time the dashboard starts.)` : ""}</span></div>`}
       </section>
       ${rs.length ? `<section class="u-margin-top-20px panel" aria-label="Who receives which website">
-        <div class="panel-head"><div><h3>Who receives which website</h3><p>Tick the websites each recipient should be emailed about. Websites are the clients.</p></div></div>
+        <div class="panel-head"><div><h3>Who receives which website</h3><p>${edit ? "Tick the websites each recipient should be emailed about. Websites are the clients." : "A tick means the recipient is emailed about that website."}</p></div></div>
         <div class="table-wrap"><table class="matrix"><thead><tr><th>Website</th>${rs.map(r => `<th class="${r.enabled ? "" : "off"}" title="${esc(r.email)}"><span class="mx-mail">${esc(r.email)}</span>
-          <span class="mx-acts"><button type="button" class="link-btn" data-all="${r.id}:1">All</button><button type="button" class="link-btn" data-all="${r.id}:0">None</button></span></th>`).join("")}<th>Gets email</th></tr></thead><tbody>
+          ${edit ? `<span class="mx-acts"><button type="button" class="link-btn" data-all="${r.id}:1">All</button><button type="button" class="link-btn" data-all="${r.id}:0">None</button></span>` : ""}</th>`).join("")}<th>Gets email</th></tr></thead><tbody>
         ${orgs.map(o => `<tr class="org-row"><td colspan="${rs.length + 2}"><span class="org-name">${esc(o)}</span></td></tr>` + d.sites.filter(s => s.org === o).map(s => `
-          <tr><td>${esc(s.name)}</td>${rs.map(r => `<td class="${r.enabled ? "" : "off"}"><input type="checkbox" data-map="${r.id}:${s.table}" ${r.sites[s.table] ? "checked" : ""} aria-label="${esc(r.email)} receives ${esc(s.name)}"></td>`).join("")}
+          <tr><td>${esc(s.name)}</td>${rs.map(r => `<td class="${r.enabled ? "" : "off"}"><input type="checkbox" data-map="${r.id}:${s.table}" ${r.sites[s.table] ? "checked" : ""} ${off} aria-label="${esc(r.email)} receives ${esc(s.name)}"></td>`).join("")}
           <td>${s.recipients.length ? `<span class="tag ok">${s.recipients.length}</span>` : `<span class="tag warn">Nobody</span>`}</td></tr>`).join("")).join("")}
         </tbody></table></div></section>` : ""}`;
-    bindAdmin();
+    if (edit) bindAdmin();
+    else main.querySelectorAll(".recips .switch").forEach(b => { b.id = "v" + b.id; b.disabled = true; });
     main.querySelectorAll(".table-wrap").forEach(w => { const x = sx[w.querySelector("table")?.className]; if (x) w.scrollLeft = x; });
     const grid = main.querySelector(".matrix")?.closest(".table-wrap");   /* names column: shadow only while content slides under it */
     if (grid) { const edge = () => grid.classList.toggle("scrolled", grid.scrollLeft > 2); grid.addEventListener("scroll", edge, { passive: true }); edge(); }
-    $("nEmail").value = typed.email; $("nName").value = typed.name;
+    if (edit) { $("nEmail").value = typed.email; $("nName").value = typed.name; }
     restoreFocus(main, fk);
     rs.forEach(r => bindSwitch("rc-" + r.id, on => act(`/api/notify/recipient/${r.id}`, { enabled: on })));
   };
@@ -1473,8 +1633,8 @@ async function showAdminEmail() {
   }
   paint();
   S.autoRefresh = async () => {  /* "Refresh now": reload the list, but never wipe a half-typed address */
-    if (!document.getElementById("nForm")) return;
-    if (document.getElementById("nEmail").value || document.getElementById("nName").value || armed) return;
+    if (token !== S.pageToken) return;
+    if (d.can_edit && (document.getElementById("nEmail").value || document.getElementById("nName").value || armed)) return;
     try { d = await api("/api/notify"); paint(); } catch (_) { /* tried again next time */ }
   };
 }
