@@ -40,6 +40,15 @@ SITES = [
     {"table": "cugl_old_admin", "name": "CUGL Admin (Old)", "org": "Central U.P. Gas",
      "url": "https://online.cugl.co.in/cugl#/login", "logo": "cugl_old.png",
      "logo_bg": "#ffffff", "check": "login", "script": "cugl_old_admin_monitor.py"},
+    {"table": "afi_gold", "name": "AFI Gold", "org": "Ayaan Finserv",
+     "url": "https://afigold.in/#/login", "logo": "afi_gold.png",
+     "logo_bg": "#ffffff", "check": "login", "script": "afi_gold_monitor.py"},
+    {"table": "kavach", "name": "Kavach", "org": "Crompton",
+     "url": "https://kavach.crompton.co.in/", "logo": "kavach.png",
+     "logo_bg": "#ffffff", "check": "login", "script": "kavach_monitor.py"},
+    {"table": "kavach_admin", "name": "Kavach Admin", "org": "Crompton",
+     "url": "https://kavach.crompton.co.in/admin/", "logo": "kavach_admin.png",
+     "logo_bg": "#ffffff", "check": "login", "script": "kavach_admin_monitor.py"},
 ]
 
 BUILTIN = tuple(SITES)

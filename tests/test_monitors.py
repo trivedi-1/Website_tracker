@@ -14,14 +14,18 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import _setup
 from sites import SITES
 
-PAGE = b"<html><title>Godfrey Phillips - PNG Portal - CUGL PNG</title></html>"
+PAGE = (b"<html><title>Godfrey Phillips - PNG Portal - CUGL PNG</title>"
+        b'<form method="post"><input type="hidden" name="_token" value="t0k3n"></form></html>')
+ALERT = b'<div class="alert" id="login-error" role="alert"> We could not find an account associated with this email address. </div>'
+
 # one reply that satisfies every script's "expected text" (they look for a phrase inside the message)
 MESSAGE = ("This email id is not registered with us! Invalid User Incorrect login credentials "
-           "does not exist Invalid User ID")
+           "does not exist Invalid User ID Invalid User Id and Password Authentication failed")
 PREFIX = {"portal_monitor.py": "ENOTESHEET_", "vipatra_monitor.py": "VIPATRA_", "gpi_website_monitor.py": "GPI_",
           "central_portal_monitor.py": "CENTRAL_", "mirror_monitor.py": "MIRROR_", "mt_mklick_monitor.py": "MT_MKLICK_",
           "cugl_customer_care_monitor.py": "CUGL_CC_", "cugl_dpng_admin_monitor.py": "CUGL_DPNG_",
-          "cugl_old_admin_monitor.py": "CUGL_OLD_"}
+          "cugl_old_admin_monitor.py": "CUGL_OLD_", "afi_gold_monitor.py": "AFI_GOLD_",
+          "kavach_monitor.py": "KAVACH_", "kavach_admin_monitor.py": "KAVACH_ADMIN_"}
 
 
 class Fake(BaseHTTPRequestHandler):
@@ -49,10 +53,11 @@ class Fake(BaseHTTPRequestHandler):
         elif self.path == "/drip":
             self._drip()
         else:
+            page = PAGE + (ALERT if "flash=1" in (self.headers.get("Cookie") or "") else b"")   # the form's message
             self.send_response(200)
-            self.send_header("Content-Length", str(len(PAGE)))
+            self.send_header("Content-Length", str(len(page)))
             self.end_headers()
-            self.wfile.write(PAGE)
+            self.wfile.write(page)
 
     def do_POST(self):
         self.rfile.read(int(self.headers.get("Content-Length") or 0))
@@ -60,6 +65,7 @@ class Fake(BaseHTTPRequestHandler):
             return self._drip()
         body = ('{"status": false, "message": "%s"}' % MESSAGE).encode()
         self.send_response(400)
+        self.send_header("Set-Cookie", "flash=1; Path=/")
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()

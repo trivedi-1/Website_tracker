@@ -90,7 +90,7 @@ class SchedulerRuns(unittest.TestCase):
         for _ in range(5):                       # the scheduler ticks every 10 s
             s.tick()
         self.assertEqual(count(db, "SELECT COUNT(*) FROM auto_rounds WHERE kind='scheduled' AND slot='morning'"), 1)
-        self.assertEqual(count(db, "SELECT COUNT(*) FROM auto_runs"), 9)          # one per website
+        self.assertEqual(count(db, "SELECT COUNT(*) FROM auto_runs"), 12)          # one per website
         s2 = autotests.Scheduler(db, _setup.ROOT, manual_tests.Hub(), env={}, clock=clock)   # a restart
         s2._round = lambda *a: None
         s2.tick()
@@ -125,7 +125,7 @@ class SchedulerRuns(unittest.TestCase):
         s2 = autotests.Scheduler(db, _setup.ROOT, manual_tests.Hub(), env={}, clock=clock)
         s2._round = lambda *a: None
         self.assertEqual(count(db, "SELECT status FROM auto_rounds"), "interrupted")
-        self.assertEqual(count(db, "SELECT COUNT(*) FROM auto_runs WHERE status='interrupted'"), 9)
+        self.assertEqual(count(db, "SELECT COUNT(*) FROM auto_runs WHERE status='interrupted'"), 12)
         s2.tick()
         self.assertEqual(count(db, "SELECT COUNT(*) FROM auto_rounds"), 1)
 

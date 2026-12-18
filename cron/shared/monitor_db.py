@@ -53,7 +53,7 @@ DB_PATH = Path(os.environ.get("MONITOR_DB", Path(__file__).resolve().parent.pare
 
 TABLES = ["e_notesheet", "vipatra", "gpi_website", "central_portal",
           "cugl_customer_care", "cugl_dpng_admin", "cugl_old_admin",
-          "mt_mklick", "mirror"]
+          "mt_mklick", "mirror", "afi_gold", "kavach", "kavach_admin"]
 
 COLUMNS = """
     id            INTEGER PRIMARY KEY AUTOINCREMENT,
