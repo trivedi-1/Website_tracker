@@ -37,6 +37,7 @@ import email_template
 import mailer
 import monitor_db
 import netguard
+import site_logo
 
 HERE = Path(__file__).resolve().parent.parent.parent  # project root (.env, logs/, monitor.db live there)
 DEFAULTS = {"TIMEOUT": "15", "SMTP_HOST": "smtp.gmail.com", "SMTP_PORT": "587",
@@ -231,12 +232,13 @@ def build_email(site, page, second):
         lines.append("")
     lines += [f"Checked at: {checked}", "", f"This is an automated message from the {name} monitor. Please do not reply."]
     body = email_template.render(site_name=name, link=site["url"], online=online, checked_at=checked,
-                                 checks=checks, http_code=page["status_code"], org=site["org"], logo_src=None)
+                                 checks=checks, http_code=page["status_code"], org=site["org"],
+                                 logo_src=f"cid:{email_template.LOGO_CID}" if site_logo.find(site.get("table", "")) else None)
     return (f"{name} is {state} - {datetime.now().strftime('%d %b %Y, %H:%M')}",
             "\n".join(lines) + "\n", body)
 
 
-def send_email(subject, body, cfg, html_body, name):
+def send_email(subject, body, cfg, html_body, name, table=""):
     recipients = [a.strip() for a in cfg.get("MAIL_TO", "").split(",") if a.strip()]
     missing = [k for k in ("SMTP_USER", "SMTP_PASSWORD") if not cfg.get(k)]
     if not recipients:
@@ -251,6 +253,11 @@ def send_email(subject, body, cfg, html_body, name):
     msg["To"] = ", ".join(recipients)
     msg.set_content(body)
     msg.add_alternative(html_body, subtype="html")
+    logo = site_logo.find(table)
+    if logo:
+        data = (site_logo.LOGO_DIR / logo).read_bytes()
+        msg.get_payload()[-1].add_related(data, maintype="image", subtype={"jpg": "jpeg"}.get(logo[-3:], logo[-3:]),
+                                          cid=f"<{email_template.LOGO_CID}>", filename=logo, disposition="inline")
     return mailer.deliver(cfg, msg, recipients, log)
 
 
@@ -276,7 +283,7 @@ def monitor(site, cfg, args):
         record["email_status"] = "disabled"
     else:
         try:
-            record["email_to"] = ", ".join(send_email(subject, body, cfg, html_body, site["name"]))
+            record["email_to"] = ", ".join(send_email(subject, body, cfg, html_body, site["name"], table))
             record["email_status"] = "sent"
             log.info("Email sent to: %s", record["email_to"])
         except ValueError as e:

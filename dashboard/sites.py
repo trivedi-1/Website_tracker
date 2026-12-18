@@ -10,6 +10,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "cron" / "shared"))
 import monitor_db
+import site_logo
 
 SITES = [
     {"table": "e_notesheet", "name": "e-Notesheet Portal", "org": "Aavantika Gas",
@@ -46,8 +47,8 @@ BY_TABLE = {s["table"]: s for s in SITES}
 
 
 def refresh(db_path=None):
-    added = [{"table": c["table"], "name": c["name"], "org": c["org"], "url": c["url"], "logo": "",
-              "logo_bg": "#1d4ed8", "check": "login" if c["login_url"] else "content",
+    added = [{"table": c["table"], "name": c["name"], "org": c["org"], "url": c["url"], "logo": site_logo.find(c["table"]),
+              "logo_bg": "#ffffff" if site_logo.find(c["table"]) else "#1d4ed8", "check": "login" if c["login_url"] else "content",
               "script": "custom_monitor.py", "args": ["--site", c["table"]], "custom": True,
               "expect_text": c["expect_text"] or "", "login_url": c["login_url"] or "",
               "login_expect": c["login_expect"] or ""} for c in monitor_db.custom_sites(db_path)]

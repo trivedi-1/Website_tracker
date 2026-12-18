@@ -13,7 +13,9 @@ from urllib.parse import urlsplit
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "cron" / "shared"))
 import monitor_db
+import netguard
 import notify
+import site_logo
 import sites
 
 SCRIPT = Path(__file__).resolve().parent.parent / "cron" / "monitors" / "custom_monitor.py"
@@ -123,6 +125,7 @@ def add(db_path, body, user=""):
         record["email_status"] = monitor_db.ADDED_STATUS
         monitor_db.save(table, record, db_path)
         notify.add_site(db_path, table)
+        site_logo.fetch(site["url"], table, netguard.private_allowed())
         sites.refresh(db_path)
     return dict(shown, added=True, table=table, name=site["name"], expect_text=site["expect_text"])
 
